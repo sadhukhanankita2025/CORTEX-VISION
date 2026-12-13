@@ -43,7 +43,6 @@ from dotenv import dotenv_values
 from psycopg.rows import dict_row
 from psycopg.types.json import Jsonb
 from werkzeug.security import check_password_hash, generate_password_hash
-from central_sync import initialize_central_integration
 
 # TensorFlow & Keras Imports
 try:
@@ -508,9 +507,6 @@ def load_brain_tumor_model():
 
 # Pre-load model on startup
 load_brain_tumor_model()
-
-# Initialize the central monitoring connector only when explicitly enabled.
-initialize_central_integration(app)
 
 def prepare_mri_input(image: Image.Image):
     """Convert an uploaded MRI image into the Keras model's 224x224 RGB input."""

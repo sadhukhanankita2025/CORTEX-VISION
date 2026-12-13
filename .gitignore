@@ -9,5 +9,3 @@ coverage/
 !backend/.env.example
 __pycache__/
 *.sqlite3
-backend/keys/
-*.pem
