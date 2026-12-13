@@ -1,8 +1,9 @@
 import io
 import json
 import os
-import tempfile
 import unittest
+from datetime import datetime, timezone
+from urllib.parse import urlsplit
 
 import numpy as np
 from PIL import Image
@@ -13,18 +14,31 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')
 import app as backend_app
 
 
+TEST_DATABASE_URL = os.environ.get('CORTEX_TEST_DATABASE_URL')
+
+
+@unittest.skipUnless(
+    TEST_DATABASE_URL,
+    'Set CORTEX_TEST_DATABASE_URL to a dedicated PostgreSQL database ending in _test.',
+)
 class AuthenticationAndReportTests(unittest.TestCase):
     def setUp(self):
-        self.temporary_directory = tempfile.TemporaryDirectory()
+        database_name = urlsplit(TEST_DATABASE_URL).path.rstrip('/').rsplit('/', 1)[-1]
+        if not database_name.endswith(('_test', '_tests')):
+            raise RuntimeError(
+                'CORTEX_TEST_DATABASE_URL must point to a dedicated database ending in _test.'
+            )
         backend_app.app.config.update(
-            DATABASE_PATH=os.path.join(self.temporary_directory.name, 'test.sqlite3'),
+            DATABASE_URL=TEST_DATABASE_URL,
             TESTING=True,
         )
         backend_app.init_db()
+        with backend_app.app.app_context():
+            with backend_app.db_connection() as connection:
+                connection.execute(
+                    'TRUNCATE TABLE pending_predictions, auth_sessions, reports, users CASCADE'
+                )
         self.client = backend_app.app.test_client()
-
-    def tearDown(self):
-        self.temporary_directory.cleanup()
 
     def create_account(self, client, email):
         return client.post('/api/auth/signup', json={
@@ -64,7 +78,7 @@ class AuthenticationAndReportTests(unittest.TestCase):
         with backend_app.app.app_context():
             with backend_app.db_connection() as connection:
                 stored_hash = connection.execute(
-                    'SELECT password_hash FROM users WHERE email = ?',
+                    'SELECT password_hash FROM users WHERE email = %s',
                     ('one@example.com',)
                 ).fetchone()['password_hash']
         self.assertNotEqual(stored_hash, 'StrongPassword123!')
@@ -107,8 +121,11 @@ class AuthenticationAndReportTests(unittest.TestCase):
         with backend_app.app.app_context():
             with backend_app.db_connection() as connection:
                 connection.execute(
-                    'UPDATE auth_sessions SET expires_at = ? WHERE token_hash = ?',
-                    ('2000-01-01T00:00:00+00:00', backend_app.session_token_hash(token))
+                    'UPDATE auth_sessions SET expires_at = %s WHERE token_hash = %s',
+                    (
+                        datetime(2000, 1, 1, tzinfo=timezone.utc),
+                        backend_app.session_token_hash(token),
+                    )
                 )
         self.assertEqual(self.client.get('/api/auth/me').status_code, 401)
         self.assertEqual(self.client.get('/api/reports').status_code, 401)

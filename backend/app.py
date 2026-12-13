@@ -28,7 +28,6 @@ import hashlib
 import json
 import re
 import secrets
-import sqlite3
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -39,6 +38,10 @@ from flask import Flask, current_app, g, request, jsonify
 from flask_cors import CORS
 from PIL import Image, ImageEnhance, ImageFilter
 import numpy as np
+import psycopg
+from dotenv import dotenv_values
+from psycopg.rows import dict_row
+from psycopg.types.json import Jsonb
 from werkzeug.security import check_password_hash, generate_password_hash
 
 # TensorFlow & Keras Imports
@@ -50,10 +53,13 @@ except ImportError:
     print("TensorFlow is not installed. The hybrid Keras model will be unavailable.")
 
 app = Flask(__name__)
+backend_env = dotenv_values(os.path.join(os.path.dirname(__file__), '.env'))
 app.config.update(
-    DATABASE_PATH=os.environ.get(
-        'CORTEX_DATABASE_PATH',
-        os.path.join(os.path.dirname(__file__), 'cortex_vision.sqlite3')
+    DATABASE_URL=(
+        os.environ.get('CORTEX_DATABASE_URL')
+        or os.environ.get('DATABASE_URL')
+        or backend_env.get('CORTEX_DATABASE_URL')
+        or backend_env.get('DATABASE_URL')
     ),
     SESSION_COOKIE_NAME='cortex_session',
     PENDING_COOKIE_NAME='cortex_pending',
@@ -90,10 +96,19 @@ PASSWORD_MIN_LENGTH = 6
 
 
 def connect_db():
-    connection = sqlite3.connect(current_app.config['DATABASE_PATH'], timeout=5)
-    connection.row_factory = sqlite3.Row
-    connection.execute('PRAGMA foreign_keys = ON')
-    return connection
+    database_url = current_app.config.get('DATABASE_URL')
+    if not database_url:
+        raise RuntimeError(
+            'PostgreSQL is required. Set DATABASE_URL or CORTEX_DATABASE_URL '
+            'in backend/.env or the backend environment.'
+        )
+    if database_url.startswith('postgresql+psycopg://'):
+        database_url = 'postgresql://' + database_url[len('postgresql+psycopg://'):]
+    return psycopg.connect(
+        database_url,
+        connect_timeout=5,
+        row_factory=dict_row,
+    )
 
 
 @contextmanager
@@ -107,55 +122,94 @@ def db_connection():
 
 
 def init_db():
-    database_path = app.config['DATABASE_PATH']
-    os.makedirs(os.path.dirname(os.path.abspath(database_path)), exist_ok=True)
-    connection = sqlite3.connect(database_path)
-    try:
-        connection.execute('PRAGMA foreign_keys = ON')
-        connection.executescript('''
+    statements = (
+        '''
             CREATE TABLE IF NOT EXISTS users (
                 id TEXT PRIMARY KEY,
                 name TEXT NOT NULL,
-                email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                email TEXT NOT NULL,
                 password_hash TEXT NOT NULL,
                 role TEXT NOT NULL DEFAULT 'Doctor',
                 hospital_name TEXT NOT NULL DEFAULT '',
-                created_at TEXT NOT NULL
-            );
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        ''',
+        '''
+            CREATE UNIQUE INDEX IF NOT EXISTS users_email_unique_ci
+                ON users (LOWER(email))
+        ''',
+        '''
             CREATE TABLE IF NOT EXISTS auth_sessions (
                 token_hash TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 csrf_token TEXT NOT NULL,
-                expires_at TEXT NOT NULL
-            );
+                expires_at TIMESTAMPTZ NOT NULL
+            )
+        ''',
+        '''
             CREATE INDEX IF NOT EXISTS auth_sessions_expiry
-                ON auth_sessions(expires_at);
+                ON auth_sessions(expires_at)
+        ''',
+        '''
             CREATE TABLE IF NOT EXISTS reports (
                 id TEXT PRIMARY KEY,
                 user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
                 disease TEXT NOT NULL,
                 result TEXT NOT NULL,
                 confidence REAL,
-                payload_json TEXT NOT NULL,
-                created_at TEXT NOT NULL
-            );
+                payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )
+        ''',
+        '''
             CREATE INDEX IF NOT EXISTS reports_by_user_date
-                ON reports(user_id, created_at DESC);
+                ON reports(user_id, created_at DESC)
+        ''',
+        '''
             CREATE TABLE IF NOT EXISTS pending_predictions (
                 id TEXT PRIMARY KEY,
                 session_hash TEXT NOT NULL,
                 disease TEXT NOT NULL,
                 result TEXT NOT NULL,
                 confidence REAL,
-                payload_json TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                expires_at TEXT NOT NULL
-            );
+                payload_json JSONB NOT NULL DEFAULT '{}'::jsonb,
+                created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+                expires_at TIMESTAMPTZ NOT NULL
+            )
+        ''',
+        '''
             CREATE INDEX IF NOT EXISTS pending_predictions_by_session
-                ON pending_predictions(session_hash, expires_at);
-        ''')
-    finally:
-        connection.close()
+                ON pending_predictions(session_hash, expires_at)
+        ''',
+    )
+    with app.app_context():
+        with db_connection() as connection:
+            for statement in statements:
+                connection.execute(statement)
+
+
+def verify_db_schema():
+    required_tables = ('users', 'auth_sessions', 'reports', 'pending_predictions')
+    with app.app_context():
+        with db_connection() as connection:
+            for table in required_tables:
+                connection.execute(f'SELECT 1 FROM {table} LIMIT 0')
+
+
+def as_utc_datetime(value):
+    if isinstance(value, str):
+        value = datetime.fromisoformat(value.replace('Z', '+00:00'))
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+def timestamp_text(value):
+    return as_utc_datetime(value).isoformat()
+
+
+def json_object(value):
+    return value if isinstance(value, dict) else json.loads(value)
 
 
 def serialize_user(user):
@@ -178,17 +232,17 @@ def create_auth_session(user_id):
     expires_at = datetime.now(timezone.utc) + current_app.config['SESSION_LIFETIME']
     with db_connection() as connection:
         connection.execute(
-            'DELETE FROM auth_sessions WHERE expires_at <= ?',
-            (datetime.now(timezone.utc).isoformat(),)
+            'DELETE FROM auth_sessions WHERE expires_at <= %s',
+            (datetime.now(timezone.utc),)
         )
         connection.execute(
             'INSERT INTO auth_sessions (token_hash, user_id, csrf_token, expires_at) '
-            'VALUES (?, ?, ?, ?)',
+            'VALUES (%s, %s, %s, %s)',
             (
                 session_token_hash(token),
                 user_id,
                 csrf_token,
-                expires_at.isoformat(),
+                expires_at,
             )
         )
     return token, csrf_token, expires_at
@@ -221,16 +275,16 @@ def require_authentication(view: Callable):
         with db_connection() as connection:
             auth_session = connection.execute(
                 'SELECT user_id, csrf_token, expires_at FROM auth_sessions '
-                'WHERE token_hash = ?',
+                'WHERE token_hash = %s',
                 (session_token_hash(token),)
             ).fetchone()
 
         now = datetime.now(timezone.utc)
-        if not auth_session or auth_session['expires_at'] <= now.isoformat():
+        if not auth_session or as_utc_datetime(auth_session['expires_at']) <= now:
             if auth_session:
                 with db_connection() as connection:
                     connection.execute(
-                        'DELETE FROM auth_sessions WHERE token_hash = ?',
+                        'DELETE FROM auth_sessions WHERE token_hash = %s',
                         (session_token_hash(token),)
                     )
             response = jsonify({'error': 'Your session has expired. Please sign in again.'})
@@ -257,13 +311,13 @@ def require_authentication(view: Callable):
 
 
 def report_payload(report_row):
-    payload = json.loads(report_row['payload_json'])
+    payload = json_object(report_row['payload_json'])
     payload.update({
         'id': report_row['id'],
         'disease': report_row['disease'],
         'result': report_row['result'],
         'confidence': report_row['confidence'],
-        'createdAt': report_row['created_at'],
+        'createdAt': timestamp_text(report_row['created_at']),
     })
     payload.setdefault('mriImageUrl', '')
     return payload
@@ -271,7 +325,7 @@ def report_payload(report_row):
 
 def store_report_record(user_id, disease, result, confidence, payload, created_at=None):
     report_id = str(uuid.uuid4())
-    report_created_at = created_at or datetime.now(timezone.utc).isoformat()
+    report_created_at = as_utc_datetime(created_at or datetime.now(timezone.utc))
     stored_payload = {
         key: value
         for key, value in payload.items()
@@ -281,19 +335,19 @@ def store_report_record(user_id, disease, result, confidence, payload, created_a
         'disease': disease,
         'result': result,
         'confidence': confidence,
-        'createdAt': report_created_at,
+        'createdAt': report_created_at.isoformat(),
     })
     with db_connection() as connection:
         connection.execute(
             'INSERT INTO reports (id, user_id, disease, result, confidence, payload_json, created_at) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?)',
+            'VALUES (%s, %s, %s, %s, %s, %s, %s)',
             (
                 report_id,
                 user_id,
                 disease,
                 result,
                 confidence,
-                json.dumps(stored_payload, separators=(',', ':')),
+                Jsonb(stored_payload),
                 report_created_at,
             )
         )
@@ -307,13 +361,13 @@ def create_pending_prediction(disease, result, confidence, payload):
     token_hash = session_token_hash(raw_token) if raw_token else None
     with db_connection() as connection:
         connection.execute(
-            'DELETE FROM pending_predictions WHERE expires_at <= ?',
-            (now.isoformat(),)
+            'DELETE FROM pending_predictions WHERE expires_at <= %s',
+            (now,)
         )
         if token_hash:
             existing = connection.execute(
-                'SELECT 1 FROM pending_predictions WHERE session_hash = ? AND expires_at > ? LIMIT 1',
-                (token_hash, now.isoformat())
+                'SELECT 1 FROM pending_predictions WHERE session_hash = %s AND expires_at > %s LIMIT 1',
+                (token_hash, now)
             ).fetchone()
             if not existing:
                 token_hash = None
@@ -322,29 +376,29 @@ def create_pending_prediction(disease, result, confidence, payload):
             token_hash = session_token_hash(raw_token)
 
         pending_count = connection.execute(
-            'SELECT COUNT(*) FROM pending_predictions WHERE session_hash = ?',
+            'SELECT COUNT(*) AS count FROM pending_predictions WHERE session_hash = %s',
             (token_hash,)
-        ).fetchone()[0]
+        ).fetchone()['count']
         if pending_count >= 5:
             connection.execute(
                 'DELETE FROM pending_predictions WHERE id IN ('
-                'SELECT id FROM pending_predictions WHERE session_hash = ? '
-                'ORDER BY created_at ASC LIMIT ?)',
+                'SELECT id FROM pending_predictions WHERE session_hash = %s '
+                'ORDER BY created_at ASC LIMIT %s)',
                 (token_hash, pending_count - 4)
             )
         connection.execute(
             'INSERT INTO pending_predictions '
             '(id, session_hash, disease, result, confidence, payload_json, created_at, expires_at) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            'VALUES (%s, %s, %s, %s, %s, %s, %s, %s)',
             (
                 str(uuid.uuid4()),
                 token_hash,
                 disease,
                 result,
                 confidence,
-                json.dumps(payload, separators=(',', ':')),
-                now.isoformat(),
-                expires_at.isoformat(),
+                Jsonb(payload),
+                now,
+                expires_at,
             )
         )
     return raw_token, expires_at
@@ -356,37 +410,37 @@ def claim_pending_predictions(user_id):
         return []
 
     token_hash = session_token_hash(raw_token)
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(timezone.utc)
     report_ids = []
     with db_connection() as connection:
         pending = connection.execute(
             'SELECT * FROM pending_predictions '
-            'WHERE session_hash = ? AND expires_at > ? ORDER BY created_at DESC',
+            'WHERE session_hash = %s AND expires_at > %s ORDER BY created_at DESC',
             (token_hash, now)
         ).fetchall()
         for item in pending:
-            payload = json.loads(item['payload_json'])
+            payload = json_object(item['payload_json'])
             connection.execute(
                 'INSERT INTO reports '
                 '(id, user_id, disease, result, confidence, payload_json, created_at) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                'VALUES (%s, %s, %s, %s, %s, %s, %s)',
                 (
                     item['id'],
                     user_id,
                     item['disease'],
                     item['result'],
                     item['confidence'],
-                    json.dumps({
+                    Jsonb({
                         key: value
                         for key, value in payload.items()
                         if key not in ('mriImageUrl', 'heatmapImageUrl', 'heatmap_url')
-                    }, separators=(',', ':')),
+                    }),
                     item['created_at'],
                 )
             )
             report_ids.append(item['id'])
         connection.execute(
-            'DELETE FROM pending_predictions WHERE session_hash = ?',
+            'DELETE FROM pending_predictions WHERE session_hash = %s',
             (token_hash,)
         )
     return report_ids
@@ -402,8 +456,6 @@ def clear_pending_cookie(response):
     )
     return response
 
-
-init_db()
 
 # Class labels for Brain MRI Tumor Classification, in model output order.
 CLASS_NAMES = ['Glioma', 'Meningioma', 'No Tumor', 'Pituitary']
@@ -613,13 +665,13 @@ def signup():
     hospital_name = data.get('hospitalName', '')
     if not isinstance(hospital_name, str):
         hospital_name = ''
-    created_at = datetime.now(timezone.utc).isoformat()
+    created_at = datetime.now(timezone.utc)
 
     try:
         with db_connection() as connection:
             connection.execute(
                 'INSERT INTO users (id, name, email, password_hash, role, hospital_name, created_at) '
-                'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                'VALUES (%s, %s, %s, %s, %s, %s, %s)',
                 (
                     user_id,
                     name,
@@ -630,7 +682,7 @@ def signup():
                     created_at,
                 )
             )
-    except sqlite3.IntegrityError:
+    except psycopg.IntegrityError:
         return jsonify({'error': 'An account with this email already exists. Please sign in.'}), 409
 
     pending_report_ids = claim_pending_predictions(user_id)
@@ -639,14 +691,14 @@ def signup():
 
     with db_connection() as connection:
         user = connection.execute(
-            'SELECT id, name, email, role, hospital_name FROM users WHERE id = ?',
+            'SELECT id, name, email, role, hospital_name FROM users WHERE id = %s',
             (user_id,)
         ).fetchone()
     token, csrf_token, expires_at = create_auth_session(user_id)
     response = jsonify({
         'user': serialize_user(user),
         'csrfToken': csrf_token,
-        'expiresAt': expires_at.isoformat(),
+        'expiresAt': timestamp_text(expires_at),
         'pendingReportIds': pending_report_ids,
     })
     set_session_cookie(response, token, expires_at)
@@ -667,7 +719,7 @@ def login():
 
     with db_connection() as connection:
         user = connection.execute(
-            'SELECT * FROM users WHERE email = ? COLLATE NOCASE',
+            'SELECT * FROM users WHERE LOWER(email) = %s',
             (email,)
         ).fetchone()
     if not user or not check_password_hash(user['password_hash'], password):
@@ -678,7 +730,7 @@ def login():
     response = jsonify({
         'user': serialize_user(user),
         'csrfToken': csrf_token,
-        'expiresAt': expires_at.isoformat(),
+        'expiresAt': timestamp_text(expires_at),
         'pendingReportIds': pending_report_ids,
     })
     set_session_cookie(response, token, expires_at)
@@ -691,7 +743,7 @@ def login():
 def current_user():
     with db_connection() as connection:
         user = connection.execute(
-            'SELECT id, name, email, role, hospital_name FROM users WHERE id = ?',
+            'SELECT id, name, email, role, hospital_name FROM users WHERE id = %s',
             (g.user_id,)
         ).fetchone()
     if not user:
@@ -705,7 +757,7 @@ def logout():
     token = request.cookies.get(current_app.config['SESSION_COOKIE_NAME'])
     with db_connection() as connection:
         connection.execute(
-            'DELETE FROM auth_sessions WHERE token_hash = ?',
+            'DELETE FROM auth_sessions WHERE token_hash = %s',
             (session_token_hash(token),)
         )
     response = jsonify({'message': 'Signed out.'})
@@ -725,7 +777,7 @@ def list_reports():
     with db_connection() as connection:
         reports = connection.execute(
             'SELECT id, disease, result, confidence, payload_json, created_at '
-            'FROM reports WHERE user_id = ? ORDER BY created_at DESC',
+            'FROM reports WHERE user_id = %s ORDER BY created_at DESC',
             (g.user_id,)
         ).fetchall()
     return jsonify({'reports': [report_payload(report) for report in reports]})
@@ -754,7 +806,7 @@ def save_report():
         return jsonify({'error': 'Confidence must be a number from 0 to 100.'}), 400
 
     report_id = str(uuid.uuid4())
-    created_at = datetime.now(timezone.utc).isoformat()
+    created_at = datetime.now(timezone.utc)
     payload = {}
     string_fields = (
         'patientId', 'patientName', 'gender', 'phone', 'email', 'hospital',
@@ -790,25 +842,25 @@ def save_report():
     payload['disease'] = disease
     payload['result'] = result.strip()
     payload['confidence'] = confidence
-    payload['createdAt'] = created_at
+    payload['createdAt'] = created_at.isoformat()
 
     with db_connection() as connection:
         connection.execute(
             'INSERT INTO reports (id, user_id, disease, result, confidence, payload_json, created_at) '
-            'VALUES (?, ?, ?, ?, ?, ?, ?)',
+            'VALUES (%s, %s, %s, %s, %s, %s, %s)',
             (
                 report_id,
                 g.user_id,
                 disease,
                 result.strip(),
                 confidence,
-                json.dumps(payload, separators=(',', ':')),
+                Jsonb(payload),
                 created_at,
             )
         )
         report = connection.execute(
             'SELECT id, disease, result, confidence, payload_json, created_at '
-            'FROM reports WHERE id = ? AND user_id = ?',
+            'FROM reports WHERE id = %s AND user_id = %s',
             (report_id, g.user_id)
         ).fetchone()
     return jsonify({'report': report_payload(report)}), 201
@@ -820,7 +872,7 @@ def get_report(report_id):
     with db_connection() as connection:
         report = connection.execute(
             'SELECT id, disease, result, confidence, payload_json, created_at '
-            'FROM reports WHERE id = ? AND user_id = ?',
+            'FROM reports WHERE id = %s AND user_id = %s',
             (report_id, g.user_id)
         ).fetchone()
     if not report:
@@ -833,7 +885,7 @@ def get_report(report_id):
 def delete_report(report_id):
     with db_connection() as connection:
         cursor = connection.execute(
-            'DELETE FROM reports WHERE id = ? AND user_id = ?',
+            'DELETE FROM reports WHERE id = %s AND user_id = %s',
             (report_id, g.user_id)
         )
     if cursor.rowcount == 0:
@@ -849,10 +901,10 @@ def predict():
     if session_token:
         with db_connection() as connection:
             auth_session = connection.execute(
-                'SELECT user_id, csrf_token, expires_at FROM auth_sessions WHERE token_hash = ?',
+                'SELECT user_id, csrf_token, expires_at FROM auth_sessions WHERE token_hash = %s',
                 (session_token_hash(session_token),)
             ).fetchone()
-        if not auth_session or auth_session['expires_at'] <= datetime.now(timezone.utc).isoformat():
+        if not auth_session or as_utc_datetime(auth_session['expires_at']) <= datetime.now(timezone.utc):
             response = jsonify({'error': 'Your session has expired. Please sign in again.'})
             response.status_code = 401
             response.delete_cookie(
@@ -910,7 +962,7 @@ def predict():
         inference_time = round(time.time() - start_time, 3)
         heatmap_base64 = generate_gradcam_heatmap(pil_image, pred_class)
         insights = get_clinical_insights(pred_class)
-        created_at = datetime.now(timezone.utc).isoformat()
+        created_at = datetime.now(timezone.utc)
         result_payload = {
             'disease': 'brain_tumor',
             'result': pred_class,
@@ -925,7 +977,7 @@ def predict():
             'recommendations': insights['recommendations'],
             'severity': insights['severity'],
             'status': 'Completed',
-            'createdAt': created_at,
+            'createdAt': created_at.isoformat(),
         }
         metadata_fields = (
             'patientId', 'patientName', 'age', 'gender', 'phone', 'email',
@@ -961,7 +1013,7 @@ def predict():
                 for key, value in result_payload.items()
                 if key not in ('heatmap_url', 'success')
             }
-            report.update({'id': report_id, 'createdAt': created_at})
+            report.update({'id': report_id, 'createdAt': created_at.isoformat()})
             return jsonify({
                 'success': True,
                 'requires_authentication': False,
@@ -1003,6 +1055,7 @@ def predict():
 
 
 if __name__ == '__main__':
+    verify_db_schema()
     port = int(os.environ.get('PORT', 5001))
     print(f"Starting Brain MRI AI Tumor Prediction API backend on port {port}...")
     app.run(host='0.0.0.0', port=port, debug=False)
