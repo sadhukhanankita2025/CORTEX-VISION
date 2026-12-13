@@ -1,28 +1,50 @@
 import { PredictionResult } from '../types';
-import { MOCK_PREDICTIONS } from '../data/mockData';
+import { apiRequest } from './api';
 
-// TODO: Connect Python backend
-// TODO: GET /history
-// TODO: GET /patient/:id
+interface ReportsResponse {
+  reports: PredictionResult[];
+}
 
-let localHistory: PredictionResult[] = [...MOCK_PREDICTIONS];
+interface ReportResponse {
+  report: PredictionResult;
+}
 
 export const historyService = {
   async getHistory(): Promise<PredictionResult[]> {
-    await new Promise((resolve) => setTimeout(resolve, 300));
-    return [...localHistory];
+    const response = await apiRequest<ReportsResponse>('/api/reports');
+    return response.reports.map((report) => ({
+      ...report,
+      mriImageUrl: report.mriImageUrl || '',
+    }));
   },
 
-  async addPrediction(prediction: PredictionResult): Promise<void> {
-    localHistory = [prediction, ...localHistory];
+  async addPrediction(prediction: PredictionResult): Promise<PredictionResult> {
+    const { mriImageUrl: _mriImageUrl, heatmapImageUrl: _heatmapImageUrl, ...reportData } = prediction;
+    const response = await apiRequest<ReportResponse>('/api/reports', {
+      method: 'POST',
+      body: JSON.stringify({ ...reportData, disease: prediction.disease || 'brain_tumor' }),
+    });
+    return {
+      ...prediction,
+      ...response.report,
+      mriImageUrl: prediction.mriImageUrl,
+      heatmapImageUrl: prediction.heatmapImageUrl,
+    };
+  },
+
+  async getReport(id: string): Promise<PredictionResult> {
+    const response = await apiRequest<ReportResponse>(`/api/reports/${encodeURIComponent(id)}`);
+    return { ...response.report, mriImageUrl: response.report.mriImageUrl || '' };
   },
 
   async getPatientRecord(patientId: string): Promise<PredictionResult | undefined> {
-    await new Promise((resolve) => setTimeout(resolve, 200));
-    return localHistory.find((item) => item.patientId === patientId || item.id === patientId);
+    const reports = await this.getHistory();
+    return reports.find((item) => item.patientId === patientId || item.id === patientId);
   },
 
   async deletePrediction(id: string): Promise<void> {
-    localHistory = localHistory.filter((item) => item.id !== id);
-  }
+    await apiRequest<{ message: string }>(`/api/reports/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+  },
 };

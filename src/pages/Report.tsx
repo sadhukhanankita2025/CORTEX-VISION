@@ -6,7 +6,6 @@ import {
 import { motion } from 'motion/react';
 import { PredictionResult } from '../types';
 import { reportService } from '../services/reportService';
-import { MOCK_PREDICTIONS } from '../data/mockData';
 import cortexLogo from '../assets/cortex-logo-clean.png';
 
 interface ReportProps {
@@ -16,10 +15,13 @@ interface ReportProps {
 }
 
 export const Report: React.FC<ReportProps> = ({ prediction, onNewPrediction, onBackToHistory }) => {
-  const activePrediction = prediction || MOCK_PREDICTIONS[0];
-  const [downloading, setDownloading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [printing, setPrinting] = useState(false);
+  const [reportError, setReportError] = useState('');
   const reportRef = useRef<HTMLDivElement>(null);
+
+  if (!prediction) return null;
+  const activePrediction = prediction;
 
   const reportDate = activePrediction?.examinationDate || new Date().toLocaleDateString('en-US', {
     year: 'numeric',
@@ -45,23 +47,19 @@ export const Report: React.FC<ReportProps> = ({ prediction, onNewPrediction, onB
   const reportSymptoms = displayValue(activePrediction?.symptoms);
   const reportHospital = displayValue(activePrediction?.hospital);
 
-  const handlePrint = () => {
-    window.print();
-  };
-
-  const handleDownloadPdf = async () => {
-    setDownloading(true);
+  const handlePrint = async () => {
+    setPrinting(true);
+    setReportError('');
     try {
-      if (activePrediction) {
-        await reportService.generatePdfReport(activePrediction);
-      }
-      window.print();
-    } catch (err) {
-      console.error('Report error:', err);
+      await reportService.generatePdfReport(activePrediction);
+    } catch (error) {
+      setReportError(error instanceof Error ? error.message : 'The report could not be verified.');
     } finally {
-      setDownloading(false);
+      setPrinting(false);
     }
   };
+
+  const handleDownloadPdf = handlePrint;
 
   const handleShare = () => {
     navigator.clipboard.writeText(window.location.href);
@@ -138,6 +136,11 @@ export const Report: React.FC<ReportProps> = ({ prediction, onNewPrediction, onB
       />
 
       {/* Top Controls Bar (hidden during printing) */}
+      {reportError && (
+        <div role="alert" className="p-3 rounded-xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-700 dark:text-rose-300 print:hidden">
+          {reportError}
+        </div>
+      )}
       <div className="flex flex-wrap items-center justify-between gap-4 p-4 rounded-2xl bg-white dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-slate-800 hover:border-cyan-500/30 shadow-lg shadow-cyan-500/5 transition-all duration-300 print:hidden">
         <button
           onClick={onBackToHistory}
@@ -150,15 +153,16 @@ export const Report: React.FC<ReportProps> = ({ prediction, onNewPrediction, onB
         <div className="flex flex-wrap items-center gap-2">
           <button
             onClick={handleDownloadPdf}
-            disabled={downloading}
+            disabled={printing}
             className="flex items-center space-x-2 px-4 py-2 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-xs shadow-md transition-all cursor-pointer"
           >
             <Download className="w-4 h-4" />
-            <span>{downloading ? 'Preparing PDF...' : 'Download PDF'}</span>
+            <span>{printing ? 'Verifying report...' : 'Save as PDF / Print'}</span>
           </button>
 
           <button
             onClick={handlePrint}
+            disabled={printing}
             className="flex items-center space-x-2 px-4 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
           >
             <Printer className="w-4 h-4 text-cyan-600 dark:text-cyan-400" />

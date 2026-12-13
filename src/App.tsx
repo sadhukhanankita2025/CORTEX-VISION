@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { ThemeProvider } from './components/themeContext';
 import { AuthProvider, useAuth } from './authContext';
 import { Navbar } from './components/Navbar';
@@ -11,24 +11,66 @@ import { History } from './pages/History';
 import { Contact } from './pages/Contact';
 import { AuthPage } from './pages/AuthPage';
 import { PredictionResult } from './types';
+import { historyService } from './services/historyService';
+import { ApiError } from './services/api';
 
 function AppContent() {
   const [currentPage, setCurrentPage] = useState<string>('home');
   const [selectedPrediction, setSelectedPrediction] = useState<PredictionResult | null>(null);
-  const { isAuthenticated } = useAuth();
+  const [pendingPrediction, setPendingPrediction] = useState<PredictionResult | null>(null);
+  const [reportAccessError, setReportAccessError] = useState('');
+  const [authReturnPage, setAuthReturnPage] = useState('home');
+  const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
+  const processedPrediction = useRef<PredictionResult | null>(null);
+  const { isAuthenticated, ready } = useAuth();
 
-  // Scroll to top when page changes
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [currentPage]);
 
-  const handleNavigate = (page: string) => {
-    if (page === 'signup' || page === 'features') {
+  useEffect(() => {
+    if (!ready || !pendingPrediction) return;
+    if (!isAuthenticated) {
       setCurrentPage('auth');
       return;
     }
+    if (processedPrediction.current === pendingPrediction) return;
 
-    if (page === 'prediction' && !isAuthenticated) {
+    processedPrediction.current = pendingPrediction;
+    historyService.addPrediction(pendingPrediction)
+      .then((savedReport) => {
+        setSelectedPrediction(savedReport);
+        setPendingPrediction(null);
+        processedPrediction.current = null;
+        setReportAccessError('');
+        setCurrentPage('reports');
+      })
+      .catch((error: unknown) => {
+        processedPrediction.current = null;
+        if (error instanceof ApiError && error.status === 401) {
+          setAuthReturnPage('prediction');
+          setAuthMode('login');
+          setCurrentPage('auth');
+          return;
+        }
+        setPendingPrediction(null);
+        setReportAccessError(error instanceof Error ? error.message : 'The report could not be saved.');
+        setCurrentPage('reports');
+      });
+  }, [isAuthenticated, pendingPrediction, ready]);
+
+  useEffect(() => {
+    if (ready && !isAuthenticated) {
+      setSelectedPrediction(null);
+      if (currentPage === 'reports') setCurrentPage('home');
+    }
+  }, [currentPage, isAuthenticated, ready]);
+
+  const handleNavigate = (page: string) => {
+    if (page === 'features') page = 'about';
+    if (page === 'signup' || page === 'auth') {
+      setAuthReturnPage(currentPage === 'auth' ? 'home' : currentPage);
+      setAuthMode(page === 'signup' ? 'signup' : 'login');
       setCurrentPage('auth');
       return;
     }
@@ -36,91 +78,122 @@ function AppContent() {
   };
 
   const handleViewReport = (prediction: PredictionResult) => {
-    setSelectedPrediction(prediction);
-    setCurrentPage('reports');
+    setReportAccessError('');
+    setPendingPrediction(prediction);
+    if (ready && !isAuthenticated) {
+      setAuthReturnPage('prediction');
+      setAuthMode('login');
+      setCurrentPage('auth');
+    }
   };
 
-  const handleStartPrediction = () => {
-    if (!isAuthenticated) {
-      setCurrentPage('auth');
-    } else {
-      setCurrentPage('prediction');
+  const handleViewSavedReport = async (prediction: PredictionResult) => {
+    try {
+      const report = await historyService.getReport(prediction.id);
+      setSelectedPrediction(report);
+      setReportAccessError('');
+      setCurrentPage('reports');
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 401) {
+        setAuthReturnPage('history');
+        setAuthMode('login');
+        setCurrentPage('auth');
+        return;
+      }
+      setReportAccessError(error instanceof Error ? error.message : 'The report could not be loaded.');
+      setSelectedPrediction(null);
+      setCurrentPage('reports');
     }
+  };
+
+  const handleAuthSuccess = () => {
+    if (!pendingPrediction) {
+      setCurrentPage(authReturnPage === 'auth' ? 'home' : authReturnPage);
+    }
+  };
+
+  const handleLogout = () => {
+    setSelectedPrediction(null);
+    setPendingPrediction(null);
+    setCurrentPage('home');
   };
 
   return (
     <div className="min-h-screen flex flex-col bg-slate-50 dark:bg-slate-950 text-slate-900 dark:text-slate-100 font-sans selection:bg-cyan-500 selection:text-slate-950 transition-colors duration-300">
-      
-      {/* Main Top Navigation */}
-      <Navbar 
-        currentPage={currentPage} 
+      <Navbar
+        currentPage={currentPage}
         activePage={currentPage}
-        onNavigate={handleNavigate} 
+        onNavigate={handleNavigate}
         setActivePage={handleNavigate}
+        onLogout={handleLogout}
       />
 
-      {/* Dynamic Page Content */}
       <main className="grow">
         {currentPage === 'home' && (
-          <Home 
-            onStartPrediction={handleStartPrediction} 
-            onViewReport={handleViewReport} 
+          <Home
+            onStartPrediction={() => handleNavigate('prediction')}
+            onViewReport={handleViewReport}
             onNavigate={handleNavigate}
           />
         )}
 
         {currentPage === 'about' && (
-          <About 
-            onStartPrediction={handleStartPrediction} 
-          />
+          <About onStartPrediction={() => handleNavigate('prediction')} />
         )}
 
         {currentPage === 'prediction' && (
-          !isAuthenticated ? (
-            <div className="py-4">
-              <AuthPage 
-                onSuccess={() => setCurrentPage('prediction')} 
-                authRequiredNotice="Authentication Required: Please sign in or create an account before running MRI predictions."
-              />
-            </div>
-          ) : (
-            <Prediction 
-              onPredictionComplete={handleViewReport}
-              onViewReport={handleViewReport} 
-            />
-          )
+          <Prediction onViewReport={handleViewReport} />
         )}
 
-        {currentPage === 'reports' && (
-          <Report 
-            prediction={selectedPrediction} 
-            onNewPrediction={handleStartPrediction} 
+        {currentPage === 'reports' && selectedPrediction && (
+          <Report
+            prediction={selectedPrediction}
+            onNewPrediction={() => handleNavigate('prediction')}
+            onBackToHistory={() => handleNavigate('history')}
           />
+        )}
+
+        {currentPage === 'reports' && !selectedPrediction && (
+          <div className="max-w-2xl mx-auto px-4 py-20 text-center">
+            <h1 className="text-2xl font-bold text-slate-900 dark:text-white">
+              {reportAccessError ? 'Report unavailable' : 'No report selected'}
+            </h1>
+            <p className="mt-3 text-sm text-slate-600 dark:text-slate-400">
+              {reportAccessError || 'Open a report from your personal history, or start a new prediction.'}
+            </p>
+            <button
+              onClick={() => handleNavigate(isAuthenticated ? 'history' : 'auth')}
+              className="mt-6 px-5 py-2.5 rounded-xl bg-cyan-600 hover:bg-cyan-500 text-white font-semibold"
+            >
+              {isAuthenticated ? 'View History' : 'Sign in to continue'}
+            </button>
+          </div>
         )}
 
         {currentPage === 'history' && (
-          <History 
-            onViewReport={handleViewReport} 
+          <History
+            onViewReport={handleViewSavedReport}
+            isAuthenticated={isAuthenticated}
+            onLogin={() => handleNavigate('auth')}
+            onSignup={() => handleNavigate('signup')}
           />
         )}
 
-        {currentPage === 'contact' && (
-          <Contact />
-        )}
+        {currentPage === 'contact' && <Contact />}
 
         {currentPage === 'auth' && (
-          <AuthPage 
-            onSuccess={() => setCurrentPage('prediction')} 
+          <AuthPage
+            key={authMode}
+            onSuccess={handleAuthSuccess}
+            initialMode={authMode}
+            authRequiredNotice={pendingPrediction
+              ? 'Sign in or create an account to securely save and view your personal prediction report. Your completed prediction is waiting here; you will not need to repeat it.'
+              : undefined}
           />
         )}
       </main>
 
-      {/* Footer */}
-      <Footer 
-        onNavigate={handleNavigate} 
-        setActivePage={handleNavigate}
-      />
-
+      <Footer onNavigate={handleNavigate} setActivePage={handleNavigate} />
     </div>
   );
 }

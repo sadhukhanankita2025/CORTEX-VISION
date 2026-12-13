@@ -7,7 +7,6 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { PatientInfo, PredictionResult, TumorType } from '../types';
 import { predictionService } from '../services/predictionService';
-import { historyService } from '../services/historyService';
 import { SAMPLE_MRI_IMAGES } from '../data/mockData';
 
 interface PredictionProps {
@@ -17,8 +16,8 @@ interface PredictionProps {
 
 export const Prediction: React.FC<PredictionProps> = ({ onPredictionComplete, onViewReport }) => {
   const handleReportAction = (res: PredictionResult) => {
-    if (onPredictionComplete) onPredictionComplete(res);
     if (onViewReport) onViewReport(res);
+    else onPredictionComplete?.(res);
   };
   // Form State
   const [patient, setPatient] = useState<PatientInfo>({
@@ -116,7 +115,6 @@ export const Prediction: React.FC<PredictionProps> = ({ onPredictionComplete, on
       );
 
       setPredictionResult(result);
-      await historyService.addPrediction(result);
     } catch (err) {
       console.error('Prediction error:', err);
       alert(err instanceof Error ? err.message : 'The MRI scan could not be analyzed.');

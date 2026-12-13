@@ -24,12 +24,22 @@ if sys.version_info < (3, 12):
 import time
 import io
 import base64
-from typing import Dict, List, Any
+import hashlib
+import json
+import re
+import secrets
+import sqlite3
+import uuid
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from functools import wraps
+from typing import Dict, List, Any, Callable
 
-from flask import Flask, request, jsonify
+from flask import Flask, current_app, g, request, jsonify
 from flask_cors import CORS
 from PIL import Image, ImageEnhance, ImageFilter
 import numpy as np
+from werkzeug.security import check_password_hash, generate_password_hash
 
 # TensorFlow & Keras Imports
 try:
@@ -40,7 +50,211 @@ except ImportError:
     print("TensorFlow is not installed. The hybrid Keras model will be unavailable.")
 
 app = Flask(__name__)
-CORS(app, resources={r"/*": {"origins": "*"}})
+app.config.update(
+    DATABASE_PATH=os.environ.get(
+        'CORTEX_DATABASE_PATH',
+        os.path.join(os.path.dirname(__file__), 'cortex_vision.sqlite3')
+    ),
+    SESSION_COOKIE_NAME='cortex_session',
+    SESSION_COOKIE_SECURE=os.environ.get('CORTEX_COOKIE_SECURE', '').lower()
+    in ('1', 'true', 'yes'),
+    SESSION_COOKIE_SAMESITE=os.environ.get('CORTEX_COOKIE_SAMESITE', 'Lax'),
+    SESSION_LIFETIME=timedelta(hours=12),
+    MAX_CONTENT_LENGTH=2 * 1024 * 1024,
+)
+allowed_origins = [
+    origin.strip()
+    for origin in os.environ.get(
+        'CORTEX_ALLOWED_ORIGINS',
+        'http://localhost:3000,http://127.0.0.1:3000'
+    ).split(',')
+    if origin.strip()
+]
+CORS(
+    app,
+    resources={r"/api/*": {"origins": allowed_origins}},
+    supports_credentials=True,
+    allow_headers=['Content-Type', 'X-CSRF-Token'],
+)
+
+REPORT_MODULES = {
+    'brain_tumor',
+    'alzheimers',
+    'heart_attack_risk',
+    'heart_disease',
+}
+PASSWORD_MIN_LENGTH = 12
+
+
+def connect_db():
+    connection = sqlite3.connect(current_app.config['DATABASE_PATH'], timeout=5)
+    connection.row_factory = sqlite3.Row
+    connection.execute('PRAGMA foreign_keys = ON')
+    return connection
+
+
+@contextmanager
+def db_connection():
+    connection = connect_db()
+    try:
+        with connection:
+            yield connection
+    finally:
+        connection.close()
+
+
+def init_db():
+    database_path = app.config['DATABASE_PATH']
+    os.makedirs(os.path.dirname(os.path.abspath(database_path)), exist_ok=True)
+    connection = sqlite3.connect(database_path)
+    try:
+        connection.execute('PRAGMA foreign_keys = ON')
+        connection.executescript('''
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL COLLATE NOCASE UNIQUE,
+                password_hash TEXT NOT NULL,
+                role TEXT NOT NULL DEFAULT 'Doctor',
+                hospital_name TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS auth_sessions (
+                token_hash TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                csrf_token TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS auth_sessions_expiry
+                ON auth_sessions(expires_at);
+            CREATE TABLE IF NOT EXISTS reports (
+                id TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                disease TEXT NOT NULL,
+                result TEXT NOT NULL,
+                confidence REAL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS reports_by_user_date
+                ON reports(user_id, created_at DESC);
+        ''')
+    finally:
+        connection.close()
+
+
+def serialize_user(user):
+    return {
+        'id': user['id'],
+        'name': user['name'],
+        'email': user['email'],
+        'role': user['role'],
+        'hospitalName': user['hospital_name'],
+    }
+
+
+def session_token_hash(token):
+    return hashlib.sha256(token.encode('utf-8')).hexdigest()
+
+
+def create_auth_session(user_id):
+    token = secrets.token_urlsafe(32)
+    csrf_token = secrets.token_urlsafe(32)
+    expires_at = datetime.now(timezone.utc) + current_app.config['SESSION_LIFETIME']
+    with db_connection() as connection:
+        connection.execute(
+            'DELETE FROM auth_sessions WHERE expires_at <= ?',
+            (datetime.now(timezone.utc).isoformat(),)
+        )
+        connection.execute(
+            'INSERT INTO auth_sessions (token_hash, user_id, csrf_token, expires_at) '
+            'VALUES (?, ?, ?, ?)',
+            (
+                session_token_hash(token),
+                user_id,
+                csrf_token,
+                expires_at.isoformat(),
+            )
+        )
+    return token, csrf_token, expires_at
+
+
+def set_session_cookie(response, token, expires_at):
+    max_age = max(
+        0,
+        int((expires_at - datetime.now(timezone.utc)).total_seconds())
+    )
+    response.set_cookie(
+        current_app.config['SESSION_COOKIE_NAME'],
+        token,
+        max_age=max_age,
+        httponly=True,
+        secure=current_app.config['SESSION_COOKIE_SECURE'],
+        samesite=current_app.config['SESSION_COOKIE_SAMESITE'],
+        path='/',
+    )
+    return response
+
+
+def require_authentication(view: Callable):
+    @wraps(view)
+    def wrapped(*args, **kwargs):
+        token = request.cookies.get(current_app.config['SESSION_COOKIE_NAME'])
+        if not token:
+            return jsonify({'error': 'Authentication required.'}), 401
+
+        with db_connection() as connection:
+            auth_session = connection.execute(
+                'SELECT user_id, csrf_token, expires_at FROM auth_sessions '
+                'WHERE token_hash = ?',
+                (session_token_hash(token),)
+            ).fetchone()
+
+        now = datetime.now(timezone.utc)
+        if not auth_session or auth_session['expires_at'] <= now.isoformat():
+            if auth_session:
+                with db_connection() as connection:
+                    connection.execute(
+                        'DELETE FROM auth_sessions WHERE token_hash = ?',
+                        (session_token_hash(token),)
+                    )
+            response = jsonify({'error': 'Your session has expired. Please sign in again.'})
+            response.status_code = 401
+            response.delete_cookie(
+                current_app.config['SESSION_COOKIE_NAME'],
+                path='/',
+                httponly=True,
+                secure=current_app.config['SESSION_COOKIE_SECURE'],
+                samesite=current_app.config['SESSION_COOKIE_SAMESITE'],
+            )
+            return response
+
+        if request.method not in ('GET', 'HEAD', 'OPTIONS'):
+            supplied_csrf = request.headers.get('X-CSRF-Token', '')
+            if not secrets.compare_digest(supplied_csrf, auth_session['csrf_token']):
+                return jsonify({'error': 'Invalid or missing CSRF token.'}), 403
+
+        g.user_id = auth_session['user_id']
+        g.csrf_token = auth_session['csrf_token']
+        return view(*args, **kwargs)
+
+    return wrapped
+
+
+def report_payload(report_row):
+    payload = json.loads(report_row['payload_json'])
+    payload.update({
+        'id': report_row['id'],
+        'disease': report_row['disease'],
+        'result': report_row['result'],
+        'confidence': report_row['confidence'],
+        'createdAt': report_row['created_at'],
+    })
+    payload.setdefault('mriImageUrl', '')
+    return payload
+
+
+init_db()
 
 # Class labels for Brain MRI Tumor Classification, in model output order.
 CLASS_NAMES = ['Glioma', 'Meningioma', 'No Tumor', 'Pituitary']
@@ -212,6 +426,257 @@ def health():
         "model_path_exists": os.path.isfile(MODEL_PATH),
         "model_error": model_load_error
     })
+
+
+@app.errorhandler(413)
+def request_too_large(_error):
+    return jsonify({'error': 'Request body is too large.'}), 413
+
+
+@app.route('/api/auth/signup', methods=['POST'])
+def signup():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'A JSON request body is required.'}), 400
+
+    name = data.get('name', '').strip() if isinstance(data.get('name'), str) else ''
+    email = data.get('email', '').strip().lower() if isinstance(data.get('email'), str) else ''
+    password = data.get('password')
+    confirm_password = data.get('confirmPassword')
+
+    if not name or len(name) > 120:
+        return jsonify({'error': 'Enter your full name (up to 120 characters).'}), 400
+    if len(email) > 254 or not re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+', email):
+        return jsonify({'error': 'Enter a valid email address.'}), 400
+    if not isinstance(password, str) or not isinstance(confirm_password, str):
+        return jsonify({'error': 'Enter and confirm your password.'}), 400
+    if password != confirm_password:
+        return jsonify({'error': 'Passwords do not match.'}), 400
+    if (
+        len(password) < PASSWORD_MIN_LENGTH
+        or len(password) > 128
+        or not re.search(r'[a-z]', password)
+        or not re.search(r'[A-Z]', password)
+        or not re.search(r'\d', password)
+        or not re.search(r'[^A-Za-z0-9]', password)
+    ):
+        return jsonify({
+            'error': (
+                'Use at least 12 characters with an uppercase letter, '
+                'a lowercase letter, a number, and a symbol.'
+            )
+        }), 400
+
+    user_id = str(uuid.uuid4())
+    role = data.get('role')
+    if role not in ('Doctor', 'Researcher', 'Student'):
+        role = 'Doctor'
+    hospital_name = data.get('hospitalName', '')
+    if not isinstance(hospital_name, str):
+        hospital_name = ''
+    created_at = datetime.now(timezone.utc).isoformat()
+
+    try:
+        with db_connection() as connection:
+            connection.execute(
+                'INSERT INTO users (id, name, email, password_hash, role, hospital_name, created_at) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (
+                    user_id,
+                    name,
+                    email,
+                    generate_password_hash(password),
+                    role,
+                    hospital_name[:160],
+                    created_at,
+                )
+            )
+    except sqlite3.IntegrityError:
+        return jsonify({'error': 'An account with this email already exists. Please sign in.'}), 409
+
+    return jsonify({'message': 'Account created. Please sign in.'}), 201
+
+
+@app.route('/api/auth/login', methods=['POST'])
+def login():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'A JSON request body is required.'}), 400
+    email = data.get('email', '').strip().lower() if isinstance(data.get('email'), str) else ''
+    password = data.get('password')
+    if not email or not isinstance(password, str):
+        return jsonify({'error': 'Email and password are required.'}), 400
+
+    with db_connection() as connection:
+        user = connection.execute(
+            'SELECT * FROM users WHERE email = ? COLLATE NOCASE',
+            (email,)
+        ).fetchone()
+    if not user or not check_password_hash(user['password_hash'], password):
+        return jsonify({'error': 'Invalid email or password.'}), 401
+
+    token, csrf_token, expires_at = create_auth_session(user['id'])
+    response = jsonify({
+        'user': serialize_user(user),
+        'csrfToken': csrf_token,
+        'expiresAt': expires_at.isoformat(),
+    })
+    return set_session_cookie(response, token, expires_at)
+
+
+@app.route('/api/auth/me', methods=['GET'])
+@require_authentication
+def current_user():
+    with db_connection() as connection:
+        user = connection.execute(
+            'SELECT id, name, email, role, hospital_name FROM users WHERE id = ?',
+            (g.user_id,)
+        ).fetchone()
+    if not user:
+        return jsonify({'error': 'Authentication required.'}), 401
+    return jsonify({'user': serialize_user(user), 'csrfToken': g.csrf_token})
+
+
+@app.route('/api/auth/logout', methods=['POST'])
+@require_authentication
+def logout():
+    token = request.cookies.get(current_app.config['SESSION_COOKIE_NAME'])
+    with db_connection() as connection:
+        connection.execute(
+            'DELETE FROM auth_sessions WHERE token_hash = ?',
+            (session_token_hash(token),)
+        )
+    response = jsonify({'message': 'Signed out.'})
+    response.delete_cookie(
+        current_app.config['SESSION_COOKIE_NAME'],
+        path='/',
+        httponly=True,
+        secure=current_app.config['SESSION_COOKIE_SECURE'],
+        samesite=current_app.config['SESSION_COOKIE_SAMESITE'],
+    )
+    return response
+
+
+@app.route('/api/reports', methods=['GET'])
+@require_authentication
+def list_reports():
+    with db_connection() as connection:
+        reports = connection.execute(
+            'SELECT id, disease, result, confidence, payload_json, created_at '
+            'FROM reports WHERE user_id = ? ORDER BY created_at DESC',
+            (g.user_id,)
+        ).fetchall()
+    return jsonify({'reports': [report_payload(report) for report in reports]})
+
+
+@app.route('/api/reports', methods=['POST'])
+@require_authentication
+def save_report():
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict):
+        return jsonify({'error': 'A JSON report body is required.'}), 400
+
+    disease = data.get('disease', 'brain_tumor')
+    if not isinstance(disease, str) or disease not in REPORT_MODULES:
+        return jsonify({'error': 'Unsupported prediction module.'}), 400
+    result = data.get('result') or data.get('predictionClass') or data.get('prediction')
+    if not isinstance(result, str) or not result.strip() or len(result) > 160:
+        return jsonify({'error': 'A valid prediction result is required.'}), 400
+
+    confidence = data.get('confidence')
+    if confidence is not None and (
+        isinstance(confidence, bool)
+        or not isinstance(confidence, (int, float))
+        or not 0 <= confidence <= 100
+    ):
+        return jsonify({'error': 'Confidence must be a number from 0 to 100.'}), 400
+
+    report_id = str(uuid.uuid4())
+    created_at = datetime.now(timezone.utc).isoformat()
+    payload = {}
+    string_fields = (
+        'patientId', 'patientName', 'gender', 'phone', 'email', 'hospital',
+        'doctor', 'examinationDate', 'symptoms', 'notes', 'predictionClass',
+        'inferenceTime', 'modelUsed', 'aiSummary', 'severity', 'status', 'risk',
+    )
+    for field in string_fields:
+        value = data.get(field)
+        if value is not None:
+            if not isinstance(value, str):
+                return jsonify({'error': f'{field} must be text.'}), 400
+            payload[field] = value[:10000]
+    age = data.get('age')
+    if age is not None:
+        if not isinstance(age, (int, float, str)) or isinstance(age, bool):
+            return jsonify({'error': 'age must be a number or text.'}), 400
+        payload['age'] = age if isinstance(age, (int, float)) else age[:40]
+    recommendations = data.get('recommendations')
+    if recommendations is not None:
+        if (
+            not isinstance(recommendations, list)
+            or len(recommendations) > 30
+            or any(not isinstance(item, str) for item in recommendations)
+        ):
+            return jsonify({'error': 'recommendations must be a list of text items.'}), 400
+        payload['recommendations'] = [item[:1000] for item in recommendations]
+    tumor_detected = data.get('tumorDetected')
+    if tumor_detected is not None:
+        if not isinstance(tumor_detected, bool):
+            return jsonify({'error': 'tumorDetected must be a boolean.'}), 400
+        payload['tumorDetected'] = tumor_detected
+
+    payload['disease'] = disease
+    payload['result'] = result.strip()
+    payload['confidence'] = confidence
+    payload['createdAt'] = created_at
+
+    with db_connection() as connection:
+        connection.execute(
+            'INSERT INTO reports (id, user_id, disease, result, confidence, payload_json, created_at) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?)',
+            (
+                report_id,
+                g.user_id,
+                disease,
+                result.strip(),
+                confidence,
+                json.dumps(payload, separators=(',', ':')),
+                created_at,
+            )
+        )
+        report = connection.execute(
+            'SELECT id, disease, result, confidence, payload_json, created_at '
+            'FROM reports WHERE id = ? AND user_id = ?',
+            (report_id, g.user_id)
+        ).fetchone()
+    return jsonify({'report': report_payload(report)}), 201
+
+
+@app.route('/api/reports/<report_id>', methods=['GET'])
+@require_authentication
+def get_report(report_id):
+    with db_connection() as connection:
+        report = connection.execute(
+            'SELECT id, disease, result, confidence, payload_json, created_at '
+            'FROM reports WHERE id = ? AND user_id = ?',
+            (report_id, g.user_id)
+        ).fetchone()
+    if not report:
+        return jsonify({'error': 'Report not found.'}), 404
+    return jsonify({'report': report_payload(report)})
+
+
+@app.route('/api/reports/<report_id>', methods=['DELETE'])
+@require_authentication
+def delete_report(report_id):
+    with db_connection() as connection:
+        cursor = connection.execute(
+            'DELETE FROM reports WHERE id = ? AND user_id = ?',
+            (report_id, g.user_id)
+        )
+    if cursor.rowcount == 0:
+        return jsonify({'error': 'Report not found.'}), 404
+    return jsonify({'message': 'Report deleted.'})
 
 
 @app.route('/api/predict', methods=['POST'])

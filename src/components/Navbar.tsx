@@ -9,13 +9,15 @@ interface NavbarProps {
   currentPage?: string;
   setActivePage?: (page: string) => void;
   onNavigate?: (page: string) => void;
+  onLogout?: () => void;
 }
 
 export const Navbar: React.FC<NavbarProps> = ({
   activePage,
   currentPage,
   setActivePage,
-  onNavigate
+  onNavigate,
+  onLogout
 }) => {
   const current = currentPage || activePage || 'home';
   const handleNav = (page: string) => {
@@ -25,7 +27,20 @@ export const Navbar: React.FC<NavbarProps> = ({
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [userDropdownOpen, setUserDropdownOpen] = useState(false);
+  const [logoutError, setLogoutError] = useState('');
   const { user, logout } = useAuth();
+
+  const handleLogout = async () => {
+    setLogoutError('');
+    try {
+      await logout();
+      onLogout?.();
+      setUserDropdownOpen(false);
+      setMobileMenuOpen(false);
+    } catch (error) {
+      setLogoutError(error instanceof Error ? error.message : 'Unable to sign out. Please try again.');
+    }
+  };
 
   const navItems = [
     { id: 'home', label: 'Home' },
@@ -121,25 +136,46 @@ export const Navbar: React.FC<NavbarProps> = ({
                       </button>
                       <button
                         onClick={() => {
-                          logout();
+                          handleNav('history');
                           setUserDropdownOpen(false);
+                        }}
+                        className="w-full text-left px-3 py-2 rounded-xl text-xs text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 hover:text-slate-950 dark:hover:text-white transition-colors cursor-pointer"
+                      >
+                        Personal History
+                      </button>
+                      <button
+                        onClick={() => {
+                          void handleLogout();
                         }}
                         className="w-full text-left px-3 py-2 rounded-xl text-xs text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 flex items-center space-x-2 transition-colors cursor-pointer"
                       >
                         <LogOut className="w-3.5 h-3.5" />
                         <span>Sign Out</span>
                       </button>
+                      {logoutError && (
+                        <p role="alert" className="px-3 py-1 text-[10px] text-rose-600 dark:text-rose-400">
+                          {logoutError}
+                        </p>
+                      )}
                     </div>
                   </div>
                 )}
               </div>
             ) : (
-              <button
-                onClick={() => handleNav('auth')}
-                className="px-3.5 sm:px-5 py-1.5 sm:py-2 rounded-full bg-cyan-600 hover:bg-cyan-500 dark:bg-cyan-400 dark:hover:bg-cyan-300 text-white dark:text-slate-950 text-xs sm:text-sm font-bold shadow-md shadow-cyan-500/20 transition-all cursor-pointer leading-tight flex items-center justify-center shrink-0"
-              >
-                Sign In
-              </button>
+              <div className="flex items-center gap-1.5">
+                <button
+                  onClick={() => handleNav('auth')}
+                  className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-full border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-xs sm:text-sm font-semibold hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  Sign In
+                </button>
+                <button
+                  onClick={() => handleNav('signup')}
+                  className="px-3 sm:px-4 py-1.5 sm:py-2 rounded-full bg-cyan-600 hover:bg-cyan-500 dark:bg-cyan-400 dark:hover:bg-cyan-300 text-white dark:text-slate-950 text-xs sm:text-sm font-bold shadow-md shadow-cyan-500/20 transition-all cursor-pointer"
+                >
+                  Sign Up
+                </button>
+              </div>
             )}
 
             <button
@@ -187,25 +223,38 @@ export const Navbar: React.FC<NavbarProps> = ({
                 </div>
                 <button
                   onClick={() => {
-                    logout();
-                    setMobileMenuOpen(false);
+                    void handleLogout();
                   }}
                   className="w-full text-left px-4 py-2.5 rounded-xl text-sm font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-500/10 flex items-center space-x-2 transition-colors cursor-pointer"
                 >
                   <LogOut className="w-4 h-4" />
                   <span>Sign Out</span>
                 </button>
+                {logoutError && (
+                  <p role="alert" className="px-4 text-xs text-rose-600 dark:text-rose-400">{logoutError}</p>
+                )}
               </div>
             ) : (
-              <button
-                onClick={() => {
-                  handleNav('auth');
-                  setMobileMenuOpen(false);
-                }}
-                className="w-full py-3 rounded-full bg-cyan-600 hover:bg-cyan-500 dark:bg-cyan-400 dark:hover:bg-cyan-300 text-white dark:text-slate-950 text-sm font-bold text-center shadow-md cursor-pointer transition-all"
-              >
-                Sign In
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  onClick={() => {
+                    handleNav('auth');
+                    setMobileMenuOpen(false);
+                  }}
+                  className="w-full py-3 rounded-full border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 text-sm font-semibold"
+                >
+                  Sign In
+                </button>
+                <button
+                  onClick={() => {
+                    handleNav('signup');
+                    setMobileMenuOpen(false);
+                  }}
+                  className="w-full py-3 rounded-full bg-cyan-600 hover:bg-cyan-500 dark:bg-cyan-400 dark:hover:bg-cyan-300 text-white dark:text-slate-950 text-sm font-bold shadow-md cursor-pointer transition-all"
+                >
+                  Sign Up
+                </button>
+              </div>
             )}
           </div>
         </div>

@@ -11,6 +11,7 @@
 *  Fast real-time predictions
 *  AI explainability visualization
 *  Prediction history
+* Secure accounts and private, user-specific prediction reports
 *  Fully responsive user interface
 *  Modern UI built with React, TypeScript, Vite, and Tailwind CSS
 
@@ -117,6 +118,29 @@ http://localhost:5000
 ```
 
 When `python` points to an older version on Windows, the app automatically restarts itself with Python 3.12. You can use `python app.py` every time. Stop any already-running backend with `Ctrl+C` before restarting; only one backend can use port 5000. From the repository root, `npm run dev:backend` uses the same automatic selection.
+
+## Authentication and reports
+
+Public pages and MRI predictions are available without signing in. Users must sign in to save or open a full report. Signup requires a unique email and a 12-character password containing uppercase and lowercase letters, a number, and a symbol. Passwords are stored as Werkzeug scrypt hashes.
+
+The backend creates `backend/cortex_vision.sqlite3` on first run, with `users`, `auth_sessions`, and `reports` tables. Set `CORTEX_DATABASE_PATH` to use a different persistent SQLite file. Opaque random session tokens are stored hashed in the database and sent only in an HttpOnly cookie; sessions expire after 12 hours. Authenticated write requests require the CSRF token returned by the authentication API.
+
+Configure `CORTEX_ALLOWED_ORIGINS` as a comma-separated list of trusted frontend origins. For HTTPS deployments, set `CORTEX_COOKIE_SECURE=true`; when the frontend and API are on different sites, use `CORTEX_COOKIE_SAMESITE=None` together with secure cookies. The defaults are for local development.
+
+Authentication and report endpoints:
+
+| Method | Endpoint | Access |
+| --- | --- | --- |
+| `POST` | `/api/auth/signup` | Public |
+| `POST` | `/api/auth/login` | Public |
+| `GET` | `/api/auth/me` | Signed-in user |
+| `POST` | `/api/auth/logout` | Signed-in user + CSRF |
+| `GET` | `/api/reports` | Signed-in user; returns only their reports |
+| `POST` | `/api/reports` | Signed-in user + CSRF; owner is assigned by the backend |
+| `GET` | `/api/reports/<report-id>` | Signed-in owner only |
+| `DELETE` | `/api/reports/<report-id>` | Signed-in owner + CSRF |
+
+The browser's print dialog can save an authorized report as PDF; the backend does not currently generate PDF files or retain uploaded MRI images. The repository currently implements the brain-tumor module only. The report schema recognizes the Alzheimer's and heart-module identifiers so those modules can use the same ownership API when implemented; this change does not add or simulate their prediction models.
 
 ---
 

@@ -3,9 +3,9 @@ import {
   Mail, 
   Lock, 
   User as UserIcon, 
-  Building2, 
   ShieldCheck, 
-  ArrowRight
+  ArrowRight,
+  Loader2
 } from 'lucide-react';
 import { useAuth } from '../authContext';
 import cortexLogo from '../assets/cortex-logo-clean.png';
@@ -13,46 +13,66 @@ import cortexLogo from '../assets/cortex-logo-clean.png';
 interface AuthPageProps {
   onSuccess?: () => void;
   authRequiredNotice?: string;
+  initialMode?: 'login' | 'signup';
 }
 
 export const AuthPage: React.FC<AuthPageProps> = ({ 
   onSuccess, 
-  authRequiredNotice 
+  authRequiredNotice,
+  initialMode = 'login',
 }) => {
-  const [isLogin, setIsLogin] = useState(true);
+  const [isLogin, setIsLogin] = useState(initialMode === 'login');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [name, setName] = useState('');
-  const [role, setRole] = useState<'Doctor' | 'Researcher' | 'Student' | 'Admin'>('Doctor');
-  const [hospitalName, setHospitalName] = useState('');
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [submitting, setSubmitting] = useState(false);
   const { login, signup } = useAuth();
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError('');
+    setNotice('');
 
     if (!email || !password) {
       setError('Please fill in all required fields.');
       return;
     }
 
-    if (!isLogin && !name) {
-      setError('Please provide your full name.');
-      return;
+    if (!isLogin) {
+      if (!name.trim()) {
+        setError('Please provide your full name.');
+        return;
+      }
+      if (password.length < 12 || !/[a-z]/.test(password) || !/[A-Z]/.test(password) ||
+        !/\d/.test(password) || !/[^A-Za-z0-9]/.test(password)) {
+        setError('Use at least 12 characters with uppercase and lowercase letters, a number, and a symbol.');
+        return;
+      }
+      if (password !== confirmPassword) {
+        setError('Passwords do not match.');
+        return;
+      }
     }
 
+    setSubmitting(true);
     try {
       if (isLogin) {
-        login({ email, role });
+        await login({ email, password });
+        onSuccess?.();
       } else {
-        signup({ name, email, role, hospitalName: hospitalName || 'Clinical Neural Network' });
+        await signup({ name: name.trim(), email, password, confirmPassword });
+        setIsLogin(true);
+        setPassword('');
+        setConfirmPassword('');
+        setNotice('Your account has been created. Sign in to continue to your report.');
       }
-      if (onSuccess) {
-        onSuccess();
-      }
-    } catch (err: any) {
-      setError('Authentication failed. Please verify your details.');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Authentication failed. Please verify your details.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -85,6 +105,12 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             </div>
           )}
 
+          {notice && (
+            <div className="mb-4 p-3 rounded-2xl bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-300 text-xs">
+              {notice}
+            </div>
+          )}
+
           {error && (
             <div className="mb-4 p-3 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 text-xs">
               {error}
@@ -106,6 +132,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Dr. Alex Vance"
+                    autoComplete="name"
+                    required
                     className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500 transition-colors"
                   />
                 </div>
@@ -125,6 +153,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@hospital.org"
+                  autoComplete="email"
                   required
                   className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500 transition-colors"
                 />
@@ -143,62 +172,54 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="••••••••"
+                  placeholder={isLogin ? 'Enter your password' : 'At least 12 characters'}
+                  autoComplete={isLogin ? 'current-password' : 'new-password'}
                   required
                   className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500 transition-colors"
                 />
               </div>
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            {!isLogin && (
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 uppercase tracking-wider font-mono">
-                  Role
-                </label>
-                <select
-                  value={role}
-                  onChange={(e) => setRole(e.target.value as any)}
-                  className="w-full px-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500 transition-colors"
-                >
-                  <option value="Doctor">Doctor</option>
-                  <option value="Researcher">Researcher</option>
-                  <option value="Student">Student</option>
-                  <option value="Admin">Admin</option>
-                </select>
-              </div>
-
-              <div>
-                <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 uppercase tracking-wider font-mono">
-                  Hospital / Facility
+                  Confirm Password
                 </label>
                 <div className="relative">
-                  <span className="absolute inset-y-0 left-0 pl-2.5 flex items-center pointer-events-none text-slate-400">
-                    <Building2 className="w-3.5 h-3.5" />
+                  <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
+                    <Lock className="w-4 h-4" />
                   </span>
                   <input
-                    type="text"
-                    value={hospitalName}
-                    onChange={(e) => setHospitalName(e.target.value)}
-                    placeholder="Medical Center"
-                    className="w-full pl-8 pr-3 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500 transition-colors"
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => setConfirmPassword(e.target.value)}
+                    placeholder="Re-enter your password"
+                    autoComplete="new-password"
+                    required
+                    className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500 transition-colors"
                   />
                 </div>
               </div>
-            </div>
+            )}
 
             <button
               type="submit"
+              disabled={submitting}
               className="w-full py-3 rounded-xl bg-cyan-600 hover:bg-cyan-500 dark:bg-cyan-400 dark:hover:bg-cyan-300 text-white dark:text-slate-950 text-xs sm:text-sm font-bold shadow-lg shadow-cyan-500/20 transition-all cursor-pointer flex items-center justify-center space-x-2 mt-2"
             >
-              <span>{isLogin ? 'Sign In to Dashboard' : 'Complete Registration'}</span>
-              <ArrowRight className="w-4 h-4" />
+              {submitting ? <Loader2 className="w-4 h-4 animate-spin" /> : <ArrowRight className="w-4 h-4" />}
+              <span>{submitting ? 'Please wait...' : isLogin ? 'Sign In' : 'Create Account'}</span>
             </button>
           </form>
 
           <div className="mt-6 text-center">
             <button
               type="button"
-              onClick={() => setIsLogin(!isLogin)}
+              onClick={() => {
+                setIsLogin(!isLogin);
+                setError('');
+                setNotice('');
+              }}
               className="text-xs text-cyan-600 dark:text-cyan-400 hover:underline font-medium cursor-pointer"
             >
               {isLogin ? "Don't have an account? Sign up" : 'Already have an account? Sign in'}

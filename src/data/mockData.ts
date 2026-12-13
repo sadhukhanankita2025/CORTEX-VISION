@@ -8,6 +8,8 @@ export const SAMPLE_MRI_IMAGES = {
   
   brainMeningioma: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500" viewBox="0 0 500 500" fill="none"><rect width="500" height="500" fill="%23090d16"/><ellipse cx="250" cy="250" rx="180" ry="210" fill="%231a2333" stroke="%23a855f7" stroke-width="2"/><path d="M250 80 C180 80, 100 150, 100 260 C100 370, 170 410, 250 410 C330 410, 400 370, 400 260 C400 150, 320 80, 250 80 Z" fill="%23141e2e" stroke="%2364748b" stroke-width="3"/><path d="M310 160 Q340 200 330 250" stroke="%23a855f7" stroke-width="24" stroke-linecap="round" opacity="0.85"/><circle cx="320" cy="200" r="28" fill="%23e9d5ff" opacity="0.95"/><text x="20" y="470" fill="%23c084fc" font-family="monospace" font-size="14">MRI SAGITTAL - MENINGIOMA MASS</text></svg>',
 
+  brainPituitary: 'data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="500" height="500" viewBox="0 0 500 500" fill="none"><rect width="500" height="500" fill="%23090d16"/><ellipse cx="250" cy="250" rx="180" ry="210" fill="%231a2333" stroke="%23eab308" stroke-width="2"/><path d="M250 80 C180 80 100 150 100 260 C100 370 170 410 250 410 C330 410 400 370 400 260 C400 150 320 80 250 80Z" fill="%23141e2e" stroke="%2364748b" stroke-width="3"/><circle cx="250" cy="292" r="34" fill="%23eab308" opacity="0.8"/><circle cx="250" cy="292" r="48" fill="none" stroke="%23fde68a" stroke-width="3"/><text x="20" y="470" fill="%23eab308" font-family="monospace" font-size="14">MRI - PITUITARY REGION</text></svg>',
+
 
 };
 

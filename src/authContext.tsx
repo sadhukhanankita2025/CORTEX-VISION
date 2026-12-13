@@ -1,79 +1,99 @@
-import React, { createContext, useContext, useState, useEffect } from 'react';
+import React, { createContext, useContext, useEffect, useState } from 'react';
 import { User } from './types';
+import { apiRequest, ApiError, setCsrfToken } from './services/api';
 
 interface AuthContextType {
   user: User | null;
   isAuthenticated: boolean;
-  login: (userData: string | Partial<User>, role?: string | User['role']) => void;
-  logout: () => void;
-  signup: (userData: Partial<User>) => void;
+  ready: boolean;
+  login: (credentials: { email: string; password: string }) => Promise<void>;
+  logout: () => Promise<void>;
+  signup: (details: {
+    name: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+  }) => Promise<void>;
+}
+
+interface AuthResponse {
+  user: User;
+  csrfToken: string;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(() => {
-    const saved = localStorage.getItem('cortex_user') || localStorage.getItem('neurovision_user');
-    if (saved) {
-      try {
-        return JSON.parse(saved);
-      } catch (e) {
-        return null;
-      }
-    }
-    return null; // Require login/signup by default
-  });
+  const [user, setUser] = useState<User | null>(null);
+  const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    if (user) {
-      localStorage.setItem('cortex_user', JSON.stringify(user));
-    } else {
-      localStorage.removeItem('cortex_user');
-      localStorage.removeItem('neurovision_user');
-    }
-  }, [user]);
+    localStorage.removeItem('cortex_user');
+    localStorage.removeItem('neurovision_user');
+  }, []);
 
-  const login = (userData: string | Partial<User>, roleArg: string | User['role'] = 'Doctor') => {
-    const validRoles: User['role'][] = ['Doctor', 'Researcher', 'Student', 'Admin'];
-    const assignedRole: User['role'] = validRoles.includes(roleArg as User['role']) 
-      ? (roleArg as User['role']) 
-      : 'Doctor';
+  useEffect(() => {
+    const handleUnauthorized = () => {
+      setUser(null);
+      setCsrfToken(null);
+    };
+    window.addEventListener('cortex:unauthorized', handleUnauthorized);
+    return () => window.removeEventListener('cortex:unauthorized', handleUnauthorized);
+  }, []);
 
-    if (typeof userData === 'string') {
-      const newUser: User = {
-        id: 'usr-' + Math.floor(1000 + Math.random() * 9000),
-        name: userData.split('@')[0].replace('.', ' ').toUpperCase(),
-        email: userData,
-        role: assignedRole,
-        hospitalName: 'General Hospital AI Center'
-      };
-      setUser(newUser);
-    } else {
-      const userRole = (userData.role && validRoles.includes(userData.role)) 
-        ? userData.role 
-        : assignedRole;
+  useEffect(() => {
+    let active = true;
+    apiRequest<AuthResponse>('/api/auth/me')
+      .then((response) => {
+        if (!active) return;
+        setUser(response.user);
+        setCsrfToken(response.csrfToken);
+      })
+      .catch((error: unknown) => {
+        setCsrfToken(null);
+        if (!(error instanceof ApiError && error.status === 401)) {
+          console.error('Unable to restore the authentication session:', error);
+        }
+      })
+      .finally(() => {
+        if (active) setReady(true);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
-      const newUser: User = {
-        id: 'usr-' + Math.floor(1000 + Math.random() * 9000),
-        name: userData.name || (userData.email ? userData.email.split('@')[0].toUpperCase() : 'Medical Practitioner'),
-        email: userData.email || 'practitioner@hospital.org',
-        role: userRole,
-        hospitalName: userData.hospitalName || (userData as any).hospital || 'Clinical Neural Network'
-      };
-      setUser(newUser);
-    }
+  const login = async (credentials: { email: string; password: string }) => {
+    const response = await apiRequest<AuthResponse>('/api/auth/login', {
+      method: 'POST',
+      body: JSON.stringify(credentials),
+    });
+    setCsrfToken(response.csrfToken);
+    setUser(response.user);
   };
 
-  const signup = (userData: Partial<User>) => {
-    login(userData);
+  const signup = async (details: {
+    name: string;
+    email: string;
+    password: string;
+    confirmPassword: string;
+  }) => {
+    await apiRequest<{ message: string }>('/api/auth/signup', {
+      method: 'POST',
+      body: JSON.stringify(details),
+    });
   };
 
-  const logout = () => {
+  const logout = async () => {
+    await apiRequest<{ message: string }>('/api/auth/logout', {
+      method: 'POST',
+    });
     setUser(null);
+    setCsrfToken(null);
   };
 
   return (
-    <AuthContext.Provider value={{ user, isAuthenticated: !!user, login, logout, signup }}>
+    <AuthContext.Provider value={{ user, isAuthenticated: !!user, ready, login, logout, signup }}>
       {children}
     </AuthContext.Provider>
   );

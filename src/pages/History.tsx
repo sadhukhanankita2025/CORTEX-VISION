@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import {
-  Search, Filter, ArrowUpDown, Eye, Trash2, FileText, Download,
-  ChevronLeft, ChevronRight, AlertTriangle, CheckCircle2, Clock, Calendar
+  Search, Filter, ArrowUpDown, Eye, Trash2, FileText,
+  ChevronLeft, ChevronRight, AlertTriangle, CheckCircle2, Clock, ShieldCheck
 } from 'lucide-react';
 import { motion } from 'motion/react';
 import { PredictionResult, TumorType } from '../types';
@@ -9,11 +9,15 @@ import { historyService } from '../services/historyService';
 
 interface HistoryProps {
   onViewReport: (prediction: PredictionResult) => void;
+  isAuthenticated: boolean;
+  onLogin: () => void;
+  onSignup: () => void;
 }
 
-export const History: React.FC<HistoryProps> = ({ onViewReport }) => {
+export const History: React.FC<HistoryProps> = ({ onViewReport, isAuthenticated, onLogin, onSignup }) => {
   const [predictions, setPredictions] = useState<PredictionResult[]>([]);
   const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
 
   // Search, Filter & Sort State
   const [searchTerm, setSearchTerm] = useState('');
@@ -26,20 +30,43 @@ export const History: React.FC<HistoryProps> = ({ onViewReport }) => {
   const itemsPerPage = 5;
 
   useEffect(() => {
-    loadHistory();
-  }, []);
+    let active = true;
+    if (!isAuthenticated) {
+      setPredictions([]);
+      setLoading(false);
+      setError('');
+      return () => {
+        active = false;
+      };
+    }
 
-  const loadHistory = async () => {
     setLoading(true);
-    const data = await historyService.getHistory();
-    setPredictions(data);
-    setLoading(false);
-  };
+    historyService.getHistory()
+      .then((data) => {
+        if (active) setPredictions(data);
+      })
+      .catch((loadError: unknown) => {
+        if (active) {
+          setPredictions([]);
+          setError(loadError instanceof Error ? loadError.message : 'History could not be loaded.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [isAuthenticated]);
 
   const handleDelete = async (id: string) => {
     if (window.confirm('Are you sure you want to delete this scan prediction record?')) {
-      await historyService.deletePrediction(id);
-      loadHistory();
+      try {
+        await historyService.deletePrediction(id);
+        setPredictions((current) => current.filter((item) => item.id !== id));
+      } catch (deleteError) {
+        setError(deleteError instanceof Error ? deleteError.message : 'The report could not be deleted.');
+      }
     }
   };
 
@@ -65,7 +92,7 @@ export const History: React.FC<HistoryProps> = ({ onViewReport }) => {
   // Sort Logic
   const sorted = [...filtered].sort((a, b) => {
     let comp = 0;
-    if (sortField === 'date') comp = new Date(b.examinationDate).getTime() - new Date(a.examinationDate).getTime();
+    if (sortField === 'date') comp = new Date(b.createdAt || b.examinationDate).getTime() - new Date(a.createdAt || a.examinationDate).getTime();
     if (sortField === 'confidence') comp = b.confidence - a.confidence;
     if (sortField === 'name') comp = a.patientName.localeCompare(b.patientName);
     return sortOrder === 'desc' ? comp : -comp;
@@ -101,10 +128,10 @@ export const History: React.FC<HistoryProps> = ({ onViewReport }) => {
         <div>
           <h1 className="text-2xl font-extrabold text-slate-900 dark:text-white tracking-tight flex items-center space-x-2">
             <span className="w-2.5 h-2.5 rounded-full bg-cyan-500 dark:bg-cyan-400 animate-pulse" />
-            <span>Patient Prediction History</span>
+            <span>Personal Prediction History</span>
           </h1>
           <p className="text-xs text-slate-600 dark:text-slate-400 font-mono">
-            Archived diagnostic evaluations and AI model inference records.
+            Private reports saved to your authenticated account.
           </p>
         </div>
 
@@ -114,8 +141,30 @@ export const History: React.FC<HistoryProps> = ({ onViewReport }) => {
         </div>
       </div>
 
+      {error && (
+        <div role="alert" className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-sm text-rose-700 dark:text-rose-300">
+          {error}
+        </div>
+      )}
+
+      {!isAuthenticated && (
+        <div className="rounded-3xl border border-cyan-500/20 bg-white dark:bg-slate-900 p-8 text-center shadow-xl">
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-cyan-500/10 text-cyan-600 dark:text-cyan-400">
+            <ShieldCheck className="h-6 w-6" />
+          </div>
+          <h2 className="text-xl font-bold text-slate-900 dark:text-white">Sign in to view your reports</h2>
+          <p className="mx-auto mt-2 max-w-md text-sm text-slate-600 dark:text-slate-400">
+            Prediction history is private and visible only to the account that saved each report.
+          </p>
+          <div className="mt-5 flex justify-center gap-3">
+            <button onClick={onLogin} className="rounded-xl border border-slate-300 dark:border-slate-700 px-5 py-2.5 text-sm font-semibold">Sign In</button>
+            <button onClick={onSignup} className="rounded-xl bg-cyan-600 px-5 py-2.5 text-sm font-bold text-white hover:bg-cyan-500">Create Account</button>
+          </div>
+        </div>
+      )}
+
       {/* SEARCH, SORT, FILTER CONTROLS CARD */}
-      <motion.div
+      {isAuthenticated && <motion.div
         whileHover={{ y: -2 }}
         transition={{ duration: 0.3 }}
         className="p-4 rounded-3xl bg-white dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-slate-800 hover:border-cyan-500/40 flex flex-col md:flex-row items-center justify-between gap-4 shadow-xl shadow-cyan-500/5 transition-all duration-300"
@@ -162,10 +211,10 @@ export const History: React.FC<HistoryProps> = ({ onViewReport }) => {
           </button>
         </div>
 
-      </motion.div>
+      </motion.div>}
 
       {/* MODERN DATA TABLE CARD */}
-      <motion.div
+      {isAuthenticated && <motion.div
         whileHover={{ y: -2 }}
         transition={{ duration: 0.3 }}
         className="rounded-3xl bg-white dark:bg-slate-900/90 backdrop-blur-xl border border-blue-200 dark:border-slate-800 hover:border-purple-500/40 shadow-xl overflow-hidden transition-all duration-500"
@@ -177,7 +226,8 @@ export const History: React.FC<HistoryProps> = ({ onViewReport }) => {
             <thead className="bg-slate-100 dark:bg-slate-950/90 text-slate-600 dark:text-slate-400 font-mono uppercase text-[10px] tracking-wider border-b border-slate-200 dark:border-slate-800">
               <tr>
                 <th className="px-6 py-4">Patient Details</th>
-                <th className="px-6 py-4">Prediction Class</th>
+                <th className="px-6 py-4">Disease / Module</th>
+                <th className="px-6 py-4">Prediction Result</th>
                 <th className="px-6 py-4">Confidence</th>
                 <th className="px-6 py-4">Attending Doctor</th>
                 <th className="px-6 py-4">Test Date</th>
@@ -190,14 +240,24 @@ export const History: React.FC<HistoryProps> = ({ onViewReport }) => {
             <tbody className="divide-y divide-slate-200 dark:divide-slate-800/60 font-sans text-slate-700 dark:text-slate-300">
               {loading ? (
                 <tr>
-                  <td colSpan={7} className="text-center py-12 text-slate-500 font-mono">
+                  <td colSpan={8} className="text-center py-12 text-slate-500 font-mono">
                     Loading historical records...
                   </td>
                 </tr>
               ) : paginated.length === 0 ? (
                 <tr>
-                  <td colSpan={7} className="text-center py-12 text-slate-500 font-mono">
-                    No matching patient records found.
+                  <td colSpan={8} className="text-center py-14">
+                    <div className="mx-auto mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-cyan-500/10 text-cyan-600 dark:text-cyan-400">
+                      <FileText className="h-6 w-6" />
+                    </div>
+                    <p className="font-semibold text-slate-800 dark:text-slate-200">
+                      {predictions.length === 0 ? 'No reports saved yet' : 'No matching reports found'}
+                    </p>
+                    <p className="mt-1 text-xs text-slate-500">
+                      {predictions.length === 0
+                        ? 'Complete a prediction, then open its report to save it to your history.'
+                        : 'Try changing your search or filter.'}
+                    </p>
                   </td>
                 </tr>
               ) : (
@@ -210,6 +270,10 @@ export const History: React.FC<HistoryProps> = ({ onViewReport }) => {
                       <div className="text-[10px] font-mono text-cyan-700 dark:text-cyan-400">{item.patientId}</div>
                     </td>
 
+                    <td className="px-6 py-4 font-mono text-slate-700 dark:text-slate-300">
+                      {(item.disease || 'brain_tumor').replace(/_/g, ' ')}
+                    </td>
+
                     {/* Prediction Class Badge */}
                     <td className="px-6 py-4 font-mono">
                       <span className={`inline-flex items-center space-x-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border shadow-sm ${item.tumorDetected
@@ -217,7 +281,7 @@ export const History: React.FC<HistoryProps> = ({ onViewReport }) => {
                         : 'bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 border-emerald-500/40 shadow-emerald-500/10'
                         }`}>
                         {item.tumorDetected ? <AlertTriangle className="w-3 h-3 text-rose-600 dark:text-rose-400" /> : <CheckCircle2 className="w-3 h-3 text-emerald-600 dark:text-emerald-400" />}
-                        <span>{item.predictionClass}</span>
+                        <span>{item.result || item.predictionClass || '—'}</span>
                       </span>
                     </td>
 
@@ -234,7 +298,7 @@ export const History: React.FC<HistoryProps> = ({ onViewReport }) => {
 
                     {/* Date */}
                     <td className="px-6 py-4 font-mono text-slate-600 dark:text-slate-400">
-                      {item.examinationDate}
+                      {item.createdAt ? new Date(item.createdAt).toLocaleString() : item.examinationDate}
                     </td>
 
                     {/* Status */}
@@ -293,7 +357,7 @@ export const History: React.FC<HistoryProps> = ({ onViewReport }) => {
           </div>
         </div>
 
-      </motion.div>
+      </motion.div>}
 
     </motion.div>
   );
