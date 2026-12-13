@@ -14,3 +14,4 @@ python-dotenv>=1.0,<2
 requests>=2.30.0
 tensorflow>=2.19.1
 keras>=3.13.2
+cryptography>=42,<46
