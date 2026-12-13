@@ -1,4 +1,5 @@
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000';
+const configuredApiUrl = import.meta.env.VITE_API_URL?.trim().replace(/\/+$/, '');
+const API_URL = configuredApiUrl || (import.meta.env.DEV ? 'http://localhost:5001' : '');
 let csrfToken: string | null = null;
 
 export class ApiError extends Error {
@@ -12,10 +13,56 @@ export const setCsrfToken = (token: string | null) => {
   csrfToken = token;
 };
 
+function getApiConfigurationError(): string | null {
+  if (!API_URL) {
+    return 'The backend API is not configured for this deployment. Set VITE_API_URL to the deployed backend URL.';
+  }
+
+  let apiUrl: URL;
+  try {
+    apiUrl = new URL(API_URL);
+  } catch {
+    return 'VITE_API_URL must be an absolute HTTP or HTTPS backend URL.';
+  }
+
+  if (apiUrl.protocol !== 'http:' && apiUrl.protocol !== 'https:') {
+    return 'VITE_API_URL must use HTTP or HTTPS.';
+  }
+
+  if (
+    import.meta.env.PROD &&
+    (apiUrl.protocol !== 'https:' ||
+      apiUrl.hostname === 'localhost' ||
+      apiUrl.hostname === '127.0.0.1' ||
+      apiUrl.hostname === '::1')
+  ) {
+    return 'Production requires VITE_API_URL to use the deployed backend HTTPS URL, not localhost.';
+  }
+
+  return null;
+}
+
+function getHttpErrorMessage(status: number, path: string): string {
+  if (status === 401) {
+    return path === '/api/auth/login'
+      ? 'Invalid email or password.'
+      : 'Your session is missing or expired. Please sign in again.';
+  }
+  if (status === 403) return 'This request was denied. Refresh your session and try again.';
+  if (status === 404) return `The backend endpoint ${path} was not found (404). Check the API URL and backend routes.`;
+  if (status >= 500) return `The backend could not complete this request (${status}). Please try again later.`;
+  return `The request failed with status ${status}.`;
+}
+
 export async function apiRequest<T>(
   path: string,
   init: RequestInit = {}
 ): Promise<T> {
+  const configurationError = getApiConfigurationError();
+  if (configurationError) {
+    throw new ApiError(configurationError, 0);
+  }
+
   const headers = new Headers(init.headers);
   const method = (init.method || 'GET').toUpperCase();
   if (init.body && !(init.body instanceof FormData) && !headers.has('Content-Type')) {
@@ -34,7 +81,11 @@ export async function apiRequest<T>(
       credentials: 'include',
     });
   } catch {
-    throw new Error('Unable to connect to the authentication service. Please try again.');
+    const apiOrigin = new URL(API_URL).origin;
+    throw new ApiError(
+      `Could not reach the backend at ${apiOrigin}. Check that it is running and allows requests from ${window.location.origin} (CORS).`,
+      0
+    );
   }
 
   let payload: unknown;
@@ -51,7 +102,7 @@ export async function apiRequest<T>(
       window.dispatchEvent(new Event('cortex:unauthorized'));
     }
     throw new ApiError(
-      typeof message === 'string' ? message : `Request failed with status ${response.status}.`,
+      typeof message === 'string' ? message : getHttpErrorMessage(response.status, path),
       response.status
     );
   }

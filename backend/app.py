@@ -56,17 +56,20 @@ app.config.update(
         os.path.join(os.path.dirname(__file__), 'cortex_vision.sqlite3')
     ),
     SESSION_COOKIE_NAME='cortex_session',
+    PENDING_COOKIE_NAME='cortex_pending',
     SESSION_COOKIE_SECURE=os.environ.get('CORTEX_COOKIE_SECURE', '').lower()
     in ('1', 'true', 'yes'),
     SESSION_COOKIE_SAMESITE=os.environ.get('CORTEX_COOKIE_SAMESITE', 'Lax'),
     SESSION_LIFETIME=timedelta(hours=12),
+    PENDING_PREDICTION_LIFETIME=timedelta(minutes=30),
     MAX_CONTENT_LENGTH=2 * 1024 * 1024,
 )
 allowed_origins = [
     origin.strip()
     for origin in os.environ.get(
         'CORTEX_ALLOWED_ORIGINS',
-        'http://localhost:3000,http://127.0.0.1:3000'
+        'http://localhost:3000,http://127.0.0.1:3000,'
+        'http://localhost:3001,http://127.0.0.1:3001'
     ).split(',')
     if origin.strip()
 ]
@@ -83,7 +86,7 @@ REPORT_MODULES = {
     'heart_attack_risk',
     'heart_disease',
 }
-PASSWORD_MIN_LENGTH = 12
+PASSWORD_MIN_LENGTH = 6
 
 
 def connect_db():
@@ -138,6 +141,18 @@ def init_db():
             );
             CREATE INDEX IF NOT EXISTS reports_by_user_date
                 ON reports(user_id, created_at DESC);
+            CREATE TABLE IF NOT EXISTS pending_predictions (
+                id TEXT PRIMARY KEY,
+                session_hash TEXT NOT NULL,
+                disease TEXT NOT NULL,
+                result TEXT NOT NULL,
+                confidence REAL,
+                payload_json TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS pending_predictions_by_session
+                ON pending_predictions(session_hash, expires_at);
         ''')
     finally:
         connection.close()
@@ -252,6 +267,140 @@ def report_payload(report_row):
     })
     payload.setdefault('mriImageUrl', '')
     return payload
+
+
+def store_report_record(user_id, disease, result, confidence, payload, created_at=None):
+    report_id = str(uuid.uuid4())
+    report_created_at = created_at or datetime.now(timezone.utc).isoformat()
+    stored_payload = {
+        key: value
+        for key, value in payload.items()
+        if key not in ('mriImageUrl', 'heatmapImageUrl', 'heatmap_url')
+    }
+    stored_payload.update({
+        'disease': disease,
+        'result': result,
+        'confidence': confidence,
+        'createdAt': report_created_at,
+    })
+    with db_connection() as connection:
+        connection.execute(
+            'INSERT INTO reports (id, user_id, disease, result, confidence, payload_json, created_at) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?)',
+            (
+                report_id,
+                user_id,
+                disease,
+                result,
+                confidence,
+                json.dumps(stored_payload, separators=(',', ':')),
+                report_created_at,
+            )
+        )
+    return report_id
+
+
+def create_pending_prediction(disease, result, confidence, payload):
+    now = datetime.now(timezone.utc)
+    expires_at = now + current_app.config['PENDING_PREDICTION_LIFETIME']
+    raw_token = request.cookies.get(current_app.config['PENDING_COOKIE_NAME'])
+    token_hash = session_token_hash(raw_token) if raw_token else None
+    with db_connection() as connection:
+        connection.execute(
+            'DELETE FROM pending_predictions WHERE expires_at <= ?',
+            (now.isoformat(),)
+        )
+        if token_hash:
+            existing = connection.execute(
+                'SELECT 1 FROM pending_predictions WHERE session_hash = ? AND expires_at > ? LIMIT 1',
+                (token_hash, now.isoformat())
+            ).fetchone()
+            if not existing:
+                token_hash = None
+        if not token_hash:
+            raw_token = secrets.token_urlsafe(32)
+            token_hash = session_token_hash(raw_token)
+
+        pending_count = connection.execute(
+            'SELECT COUNT(*) FROM pending_predictions WHERE session_hash = ?',
+            (token_hash,)
+        ).fetchone()[0]
+        if pending_count >= 5:
+            connection.execute(
+                'DELETE FROM pending_predictions WHERE id IN ('
+                'SELECT id FROM pending_predictions WHERE session_hash = ? '
+                'ORDER BY created_at ASC LIMIT ?)',
+                (token_hash, pending_count - 4)
+            )
+        connection.execute(
+            'INSERT INTO pending_predictions '
+            '(id, session_hash, disease, result, confidence, payload_json, created_at, expires_at) '
+            'VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+            (
+                str(uuid.uuid4()),
+                token_hash,
+                disease,
+                result,
+                confidence,
+                json.dumps(payload, separators=(',', ':')),
+                now.isoformat(),
+                expires_at.isoformat(),
+            )
+        )
+    return raw_token, expires_at
+
+
+def claim_pending_predictions(user_id):
+    raw_token = request.cookies.get(current_app.config['PENDING_COOKIE_NAME'])
+    if not raw_token:
+        return []
+
+    token_hash = session_token_hash(raw_token)
+    now = datetime.now(timezone.utc).isoformat()
+    report_ids = []
+    with db_connection() as connection:
+        pending = connection.execute(
+            'SELECT * FROM pending_predictions '
+            'WHERE session_hash = ? AND expires_at > ? ORDER BY created_at DESC',
+            (token_hash, now)
+        ).fetchall()
+        for item in pending:
+            payload = json.loads(item['payload_json'])
+            connection.execute(
+                'INSERT INTO reports '
+                '(id, user_id, disease, result, confidence, payload_json, created_at) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?)',
+                (
+                    item['id'],
+                    user_id,
+                    item['disease'],
+                    item['result'],
+                    item['confidence'],
+                    json.dumps({
+                        key: value
+                        for key, value in payload.items()
+                        if key not in ('mriImageUrl', 'heatmapImageUrl', 'heatmap_url')
+                    }, separators=(',', ':')),
+                    item['created_at'],
+                )
+            )
+            report_ids.append(item['id'])
+        connection.execute(
+            'DELETE FROM pending_predictions WHERE session_hash = ?',
+            (token_hash,)
+        )
+    return report_ids
+
+
+def clear_pending_cookie(response):
+    response.delete_cookie(
+        current_app.config['PENDING_COOKIE_NAME'],
+        path='/',
+        httponly=True,
+        secure=current_app.config['SESSION_COOKIE_SECURE'],
+        samesite=current_app.config['SESSION_COOKIE_SAMESITE'],
+    )
+    return response
 
 
 init_db()
@@ -452,19 +601,9 @@ def signup():
         return jsonify({'error': 'Enter and confirm your password.'}), 400
     if password != confirm_password:
         return jsonify({'error': 'Passwords do not match.'}), 400
-    if (
-        len(password) < PASSWORD_MIN_LENGTH
-        or len(password) > 128
-        or not re.search(r'[a-z]', password)
-        or not re.search(r'[A-Z]', password)
-        or not re.search(r'\d', password)
-        or not re.search(r'[^A-Za-z0-9]', password)
-    ):
+    if len(password) < PASSWORD_MIN_LENGTH or len(password) > 128:
         return jsonify({
-            'error': (
-                'Use at least 12 characters with an uppercase letter, '
-                'a lowercase letter, a number, and a symbol.'
-            )
+            'error': 'Use a password between 6 and 128 characters.'
         }), 400
 
     user_id = str(uuid.uuid4())
@@ -494,7 +633,26 @@ def signup():
     except sqlite3.IntegrityError:
         return jsonify({'error': 'An account with this email already exists. Please sign in.'}), 409
 
-    return jsonify({'message': 'Account created. Please sign in.'}), 201
+    pending_report_ids = claim_pending_predictions(user_id)
+    if not pending_report_ids:
+        return jsonify({'message': 'Account created. Please sign in.'}), 201
+
+    with db_connection() as connection:
+        user = connection.execute(
+            'SELECT id, name, email, role, hospital_name FROM users WHERE id = ?',
+            (user_id,)
+        ).fetchone()
+    token, csrf_token, expires_at = create_auth_session(user_id)
+    response = jsonify({
+        'user': serialize_user(user),
+        'csrfToken': csrf_token,
+        'expiresAt': expires_at.isoformat(),
+        'pendingReportIds': pending_report_ids,
+    })
+    set_session_cookie(response, token, expires_at)
+    clear_pending_cookie(response)
+    response.status_code = 201
+    return response
 
 
 @app.route('/api/auth/login', methods=['POST'])
@@ -515,13 +673,17 @@ def login():
     if not user or not check_password_hash(user['password_hash'], password):
         return jsonify({'error': 'Invalid email or password.'}), 401
 
+    pending_report_ids = claim_pending_predictions(user['id'])
     token, csrf_token, expires_at = create_auth_session(user['id'])
     response = jsonify({
         'user': serialize_user(user),
         'csrfToken': csrf_token,
         'expiresAt': expires_at.isoformat(),
+        'pendingReportIds': pending_report_ids,
     })
-    return set_session_cookie(response, token, expires_at)
+    set_session_cookie(response, token, expires_at)
+    clear_pending_cookie(response)
+    return response
 
 
 @app.route('/api/auth/me', methods=['GET'])
@@ -682,6 +844,31 @@ def delete_report(report_id):
 @app.route('/api/predict', methods=['POST'])
 def predict():
     start_time = time.time()
+    user_id = None
+    session_token = request.cookies.get(current_app.config['SESSION_COOKIE_NAME'])
+    if session_token:
+        with db_connection() as connection:
+            auth_session = connection.execute(
+                'SELECT user_id, csrf_token, expires_at FROM auth_sessions WHERE token_hash = ?',
+                (session_token_hash(session_token),)
+            ).fetchone()
+        if not auth_session or auth_session['expires_at'] <= datetime.now(timezone.utc).isoformat():
+            response = jsonify({'error': 'Your session has expired. Please sign in again.'})
+            response.status_code = 401
+            response.delete_cookie(
+                current_app.config['SESSION_COOKIE_NAME'],
+                path='/',
+                httponly=True,
+                secure=current_app.config['SESSION_COOKIE_SECURE'],
+                samesite=current_app.config['SESSION_COOKIE_SAMESITE'],
+            )
+            return response
+        if not secrets.compare_digest(
+            request.headers.get('X-CSRF-Token', ''),
+            auth_session['csrf_token']
+        ):
+            return jsonify({'error': 'Invalid or missing CSRF token.'}), 403
+        user_id = auth_session['user_id']
 
     if 'file' not in request.files and 'image' not in request.files:
         return jsonify({"error": "No image file uploaded in request. Key 'file' expected."}), 400
@@ -696,6 +883,13 @@ def predict():
             "success": False,
             "error": model_load_error or f"The {MODEL_NAME} model is unavailable. Check backend startup logs."
         }), 503
+
+    try:
+        patient_metadata = json.loads(request.form.get('patient', '{}'))
+    except (TypeError, ValueError):
+        return jsonify({'error': 'Patient metadata must be valid JSON.'}), 400
+    if not isinstance(patient_metadata, dict):
+        return jsonify({'error': 'Patient metadata must be a JSON object.'}), 400
 
     try:
         # Read image from memory
@@ -716,20 +910,89 @@ def predict():
         inference_time = round(time.time() - start_time, 3)
         heatmap_base64 = generate_gradcam_heatmap(pil_image, pred_class)
         insights = get_clinical_insights(pred_class)
-
-        response_payload = {
+        created_at = datetime.now(timezone.utc).isoformat()
+        result_payload = {
+            'disease': 'brain_tumor',
+            'result': pred_class,
+            'predictionClass': pred_class,
+            'tumorDetected': pred_class != 'No Tumor',
             "success": True,
-            "prediction_class": pred_class,
             "confidence": confidence,
-            "inference_time_sec": max(inference_time, 0.25),
-            "model_used": f"Hybrid ResNet50 + EfficientNetB0 ({MODEL_NAME})",
-            "heatmap_url": heatmap_base64,
-            "ai_summary": insights['summary'],
-            "recommendations": insights['recommendations'],
-            "severity": insights['severity']
+            'inferenceTime': f"{max(inference_time, 0.25)} sec",
+            'modelUsed': f"Hybrid ResNet50 + EfficientNetB0 ({MODEL_NAME})",
+            'heatmap_url': heatmap_base64,
+            'aiSummary': insights['summary'],
+            'recommendations': insights['recommendations'],
+            'severity': insights['severity'],
+            'status': 'Completed',
+            'createdAt': created_at,
         }
+        metadata_fields = (
+            'patientId', 'patientName', 'age', 'gender', 'phone', 'email',
+            'hospital', 'doctor', 'examinationDate', 'symptoms', 'notes',
+        )
+        for field in metadata_fields:
+            value = patient_metadata.get(field)
+            if isinstance(value, (str, int, float)) and not isinstance(value, bool):
+                result_payload[field] = value[:10000] if isinstance(value, str) else value
+        result_payload.setdefault('patientId', '')
+        result_payload.setdefault('patientName', '')
+        result_payload.setdefault('age', '')
+        result_payload.setdefault('gender', 'Other')
+        result_payload.setdefault('phone', '')
+        result_payload.setdefault('email', '')
+        result_payload.setdefault('hospital', '')
+        result_payload.setdefault('doctor', '')
+        result_payload.setdefault('examinationDate', datetime.now(timezone.utc).date().isoformat())
+        result_payload.setdefault('symptoms', '')
+        result_payload.setdefault('notes', 'Hybrid ResNet50 + EfficientNetB0 live backend inference.')
 
-        return jsonify(response_payload), 200
+        if user_id:
+            report_id = store_report_record(
+                user_id,
+                'brain_tumor',
+                pred_class,
+                confidence,
+                result_payload,
+                created_at,
+            )
+            report = {
+                key: value
+                for key, value in result_payload.items()
+                if key not in ('heatmap_url', 'success')
+            }
+            report.update({'id': report_id, 'createdAt': created_at})
+            return jsonify({
+                'success': True,
+                'requires_authentication': False,
+                'report': report,
+                'heatmap_url': heatmap_base64,
+            }), 200
+
+        pending_token, pending_expires_at = create_pending_prediction(
+            'brain_tumor',
+            pred_class,
+            confidence,
+            result_payload,
+        )
+        response = jsonify({
+            'success': True,
+            'requires_authentication': True,
+            'message': (
+                'Your prediction has been generated successfully. Please log in or create an account '
+                'to securely view your prediction results and detailed report.'
+            ),
+        })
+        response.set_cookie(
+            current_app.config['PENDING_COOKIE_NAME'],
+            pending_token,
+            max_age=max(0, int((pending_expires_at - datetime.now(timezone.utc)).total_seconds())),
+            httponly=True,
+            secure=current_app.config['SESSION_COOKIE_SECURE'],
+            samesite=current_app.config['SESSION_COOKIE_SAMESITE'],
+            path='/',
+        )
+        return response, 200
 
     except Exception as e:
         print(f"Prediction Error: {e}")
@@ -740,6 +1003,6 @@ def predict():
 
 
 if __name__ == '__main__':
-    port = int(os.environ.get('PORT', 5000))
+    port = int(os.environ.get('PORT', 5001))
     print(f"Starting Brain MRI AI Tumor Prediction API backend on port {port}...")
     app.run(host='0.0.0.0', port=port, debug=False)

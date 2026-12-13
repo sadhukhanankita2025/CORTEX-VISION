@@ -6,19 +6,20 @@ interface AuthContextType {
   user: User | null;
   isAuthenticated: boolean;
   ready: boolean;
-  login: (credentials: { email: string; password: string }) => Promise<void>;
+  login: (credentials: { email: string; password: string }) => Promise<string[]>;
   logout: () => Promise<void>;
   signup: (details: {
     name: string;
     email: string;
     password: string;
     confirmPassword: string;
-  }) => Promise<void>;
+  }) => Promise<string[]>;
 }
 
 interface AuthResponse {
-  user: User;
-  csrfToken: string;
+  user?: User;
+  csrfToken?: string;
+  pendingReportIds?: string[];
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -63,13 +64,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     };
   }, []);
 
-  const login = async (credentials: { email: string; password: string }) => {
+  const login = async (credentials: { email: string; password: string }): Promise<string[]> => {
     const response = await apiRequest<AuthResponse>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify(credentials),
     });
+    if (!response.user || !response.csrfToken) {
+      throw new Error('The authentication service returned an invalid session.');
+    }
     setCsrfToken(response.csrfToken);
     setUser(response.user);
+    return response.pendingReportIds || [];
   };
 
   const signup = async (details: {
@@ -77,11 +82,19 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     email: string;
     password: string;
     confirmPassword: string;
-  }) => {
-    await apiRequest<{ message: string }>('/api/auth/signup', {
+  }): Promise<string[]> => {
+    const response = await apiRequest<AuthResponse>('/api/auth/signup', {
       method: 'POST',
       body: JSON.stringify(details),
     });
+    if (response.user || response.csrfToken) {
+      if (!response.user || !response.csrfToken) {
+        throw new Error('The authentication service returned an invalid session.');
+      }
+      setCsrfToken(response.csrfToken);
+      setUser(response.user);
+    }
+    return response.pendingReportIds || [];
   };
 
   const logout = async () => {

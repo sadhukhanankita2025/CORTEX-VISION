@@ -11,7 +11,7 @@ import { useAuth } from '../authContext';
 import cortexLogo from '../assets/cortex-logo-clean.png';
 
 interface AuthPageProps {
-  onSuccess?: () => void;
+  onSuccess?: (pendingReportIds?: string[]) => void;
   authRequiredNotice?: string;
   initialMode?: 'login' | 'signup';
 }
@@ -46,9 +46,8 @@ export const AuthPage: React.FC<AuthPageProps> = ({
         setError('Please provide your full name.');
         return;
       }
-      if (password.length < 12 || !/[a-z]/.test(password) || !/[A-Z]/.test(password) ||
-        !/\d/.test(password) || !/[^A-Za-z0-9]/.test(password)) {
-        setError('Use at least 12 characters with uppercase and lowercase letters, a number, and a symbol.');
+      if (password.length < 6 || password.length > 128) {
+        setError('Use a password between 6 and 128 characters.');
         return;
       }
       if (password !== confirmPassword) {
@@ -60,14 +59,18 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setSubmitting(true);
     try {
       if (isLogin) {
-        await login({ email, password });
-        onSuccess?.();
+        const pendingReportIds = await login({ email, password });
+        onSuccess?.(pendingReportIds);
       } else {
-        await signup({ name: name.trim(), email, password, confirmPassword });
-        setIsLogin(true);
-        setPassword('');
-        setConfirmPassword('');
-        setNotice('Your account has been created. Sign in to continue to your report.');
+        const pendingReportIds = await signup({ name: name.trim(), email, password, confirmPassword });
+        if (pendingReportIds.length > 0) {
+          onSuccess?.(pendingReportIds);
+        } else {
+          setIsLogin(true);
+          setPassword('');
+          setConfirmPassword('');
+          setNotice('Your account has been created. Sign in to continue.');
+        }
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Authentication failed. Please verify your details.');
@@ -172,7 +175,7 @@ export const AuthPage: React.FC<AuthPageProps> = ({
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={isLogin ? 'Enter your password' : 'At least 12 characters'}
+                  placeholder={isLogin ? 'Enter your password' : 'At least 6 characters'}
                   autoComplete={isLogin ? 'current-password' : 'new-password'}
                   required
                   className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500 transition-colors"

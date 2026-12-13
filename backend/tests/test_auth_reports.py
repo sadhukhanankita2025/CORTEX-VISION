@@ -1,6 +1,11 @@
+import io
+import json
 import os
 import tempfile
 import unittest
+
+import numpy as np
+from PIL import Image
 
 import sys
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), '..')))
@@ -38,6 +43,18 @@ class AuthenticationAndReportTests(unittest.TestCase):
         self.assertIn('httponly', response.headers.get('Set-Cookie', '').lower())
         return response.get_json()['csrfToken']
 
+    def test_local_frontend_origin_can_call_credentialed_auth_api(self):
+        response = self.client.get(
+            '/api/auth/me',
+            headers={'Origin': 'http://localhost:3001'},
+        )
+        self.assertEqual(response.status_code, 401)
+        self.assertEqual(
+            response.headers.get('Access-Control-Allow-Origin'),
+            'http://localhost:3001',
+        )
+        self.assertEqual(response.headers.get('Access-Control-Allow-Credentials'), 'true')
+
     def test_registration_hashes_password_and_rejects_duplicate_email(self):
         created = self.create_account(self.client, 'one@example.com')
         self.assertEqual(created.status_code, 201)
@@ -53,19 +70,33 @@ class AuthenticationAndReportTests(unittest.TestCase):
         self.assertNotEqual(stored_hash, 'StrongPassword123!')
         self.assertTrue(backend_app.check_password_hash(stored_hash, 'StrongPassword123!'))
 
-    def test_password_policy_and_confirmation_are_enforced_by_backend(self):
-        weak_password = self.client.post('/api/auth/signup', json={
+    def test_simple_six_character_password_is_allowed_and_short_password_is_rejected(self):
+        short_password = self.client.post('/api/auth/signup', json={
             'name': 'Test User',
-            'email': 'weak@example.com',
-            'password': 'password',
-            'confirmPassword': 'password',
+            'email': 'short@example.com',
+            'password': 'abc12',
+            'confirmPassword': 'abc12',
         })
-        self.assertEqual(weak_password.status_code, 400)
+        self.assertEqual(short_password.status_code, 400)
+
+        simple_password = self.client.post('/api/auth/signup', json={
+            'name': 'Test User',
+            'email': 'simple@example.com',
+            'password': 'abcdef',
+            'confirmPassword': 'abcdef',
+        })
+        self.assertEqual(simple_password.status_code, 201)
+        login = self.client.post('/api/auth/login', json={
+            'email': 'simple@example.com',
+            'password': 'abcdef',
+        })
+        self.assertEqual(login.status_code, 200)
+
         mismatch = self.client.post('/api/auth/signup', json={
             'name': 'Test User',
             'email': 'mismatch@example.com',
-            'password': 'StrongPassword123!',
-            'confirmPassword': 'DifferentPassword123!',
+            'password': 'abcdef',
+            'confirmPassword': 'abcdeg',
         })
         self.assertEqual(mismatch.status_code, 400)
 
@@ -81,6 +112,92 @@ class AuthenticationAndReportTests(unittest.TestCase):
                 )
         self.assertEqual(self.client.get('/api/auth/me').status_code, 401)
         self.assertEqual(self.client.get('/api/reports').status_code, 401)
+
+    def test_guest_prediction_is_redacted_until_login_then_claimed_by_account(self):
+        self.create_account(self.client, 'pending@example.com')
+        image_buffer = io.BytesIO()
+        Image.new('RGB', (32, 32), color=(100, 100, 100)).save(image_buffer, format='PNG')
+        image_buffer.seek(0)
+
+        class FakeModel:
+            def __call__(self, _image, training=False):
+                return np.array([[0.9, 0.03, 0.04, 0.03]], dtype=np.float32)
+
+        original_model = backend_app.model
+        original_heatmap = backend_app.generate_gradcam_heatmap
+        try:
+            backend_app.model = FakeModel()
+            backend_app.generate_gradcam_heatmap = lambda _image, _prediction: 'private-heatmap'
+            response = self.client.post(
+                '/api/predict',
+                data={
+                    'file': (image_buffer, 'scan.png'),
+                    'patient': json.dumps({'patientName': 'Private Patient'}),
+                },
+                content_type='multipart/form-data',
+            )
+        finally:
+            backend_app.model = original_model
+            backend_app.generate_gradcam_heatmap = original_heatmap
+
+        self.assertEqual(response.status_code, 200)
+        public_payload = response.get_json()
+        self.assertTrue(public_payload['requires_authentication'])
+        self.assertNotIn('prediction_class', public_payload)
+        self.assertNotIn('confidence', public_payload)
+        self.assertNotIn('Glioma', response.get_data(as_text=True))
+        self.assertIn('httponly', response.headers.get('Set-Cookie', '').lower())
+
+        login = self.client.post('/api/auth/login', json={
+            'email': 'pending@example.com',
+            'password': 'StrongPassword123!',
+        })
+        self.assertEqual(login.status_code, 200)
+        pending_report_ids = login.get_json()['pendingReportIds']
+        self.assertEqual(len(pending_report_ids), 1)
+        self.assertNotIn('Glioma', login.get_data(as_text=True))
+
+        report_response = self.client.get(f'/api/reports/{pending_report_ids[0]}')
+        self.assertEqual(report_response.status_code, 200)
+        self.assertEqual(report_response.get_json()['report']['predictionClass'], 'Glioma')
+        self.assertEqual(report_response.get_json()['report']['patientName'], 'Private Patient')
+
+        anonymous_client = backend_app.app.test_client()
+        self.assertEqual(
+            anonymous_client.get(f'/api/reports/{pending_report_ids[0]}').status_code,
+            401
+        )
+
+    def test_authenticated_prediction_returns_and_saves_report(self):
+        self.create_account(self.client, 'authenticated@example.com')
+        csrf = self.sign_in(self.client, 'authenticated@example.com')
+        image_buffer = io.BytesIO()
+        Image.new('RGB', (32, 32), color=(100, 100, 100)).save(image_buffer, format='PNG')
+        image_buffer.seek(0)
+
+        class FakeModel:
+            def __call__(self, _image, training=False):
+                return np.array([[0.03, 0.9, 0.04, 0.03]], dtype=np.float32)
+
+        original_model = backend_app.model
+        original_heatmap = backend_app.generate_gradcam_heatmap
+        try:
+            backend_app.model = FakeModel()
+            backend_app.generate_gradcam_heatmap = lambda _image, _prediction: 'private-heatmap'
+            response = self.client.post(
+                '/api/predict',
+                data={'file': (image_buffer, 'scan.png')},
+                headers={'X-CSRF-Token': csrf},
+                content_type='multipart/form-data',
+            )
+        finally:
+            backend_app.model = original_model
+            backend_app.generate_gradcam_heatmap = original_heatmap
+
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(response.get_json()['requires_authentication'])
+        self.assertEqual(response.get_json()['report']['predictionClass'], 'Meningioma')
+        self.assertEqual(len(self.client.get('/api/reports').get_json()['reports']), 1)
 
     def test_reports_are_private_csrf_protected_and_logout_invalidates_session(self):
         self.assertEqual(self.client.get('/api/reports').status_code, 401)

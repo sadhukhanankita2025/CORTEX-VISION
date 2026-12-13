@@ -4,6 +4,7 @@ export type TumorType = 'Glioma' | 'Meningioma' | 'Pituitary' | 'No Tumor';
 
 export interface PredictionResult {
   id: string;
+  reportSaved?: boolean;
   disease?: string;
   result?: string;
   risk?: string;

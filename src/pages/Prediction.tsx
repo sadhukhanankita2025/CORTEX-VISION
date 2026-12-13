@@ -1,20 +1,24 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import {
   Upload, FileUp, Sparkles, RefreshCw, CheckCircle2, AlertTriangle,
   Clock, Cpu, Eye, FileText, ArrowRight, User, Stethoscope, Building, Calendar, Info,
   Loader2, Activity, Scan, Zap, ShieldCheck, Layers, Binary
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { PatientInfo, PredictionResult, TumorType } from '../types';
+import { PatientInfo, PredictionResult } from '../types';
 import { predictionService } from '../services/predictionService';
-import { SAMPLE_MRI_IMAGES } from '../data/mockData';
 
 interface PredictionProps {
   onPredictionComplete?: (result: PredictionResult) => void;
   onViewReport?: (result: PredictionResult) => void;
+  onAuthenticationRequired?: () => void;
 }
 
-export const Prediction: React.FC<PredictionProps> = ({ onPredictionComplete, onViewReport }) => {
+export const Prediction: React.FC<PredictionProps> = ({
+  onPredictionComplete,
+  onViewReport,
+  onAuthenticationRequired,
+}) => {
   const handleReportAction = (res: PredictionResult) => {
     if (onViewReport) onViewReport(res);
     else onPredictionComplete?.(res);
@@ -37,12 +41,12 @@ export const Prediction: React.FC<PredictionProps> = ({ onPredictionComplete, on
   // Image Upload & Sample Selection
   const [mriFile, setMriFile] = useState<File | null>(null);
   const [mriPreview, setMriPreview] = useState<string>("");
-  const [selectedSampleType, setSelectedSampleType] = useState<TumorType | undefined>(undefined);
   const [isDragging, setIsDragging] = useState(false);
   const [isImageLoading, setIsImageLoading] = useState(false);
 
   // Analysis State
   const [loading, setLoading] = useState(false);
+  const requestInFlight = useRef(false);
   const [processingStage, setProcessingStage] = useState<string>('Preprocessing MRI scan & scaling tensor...');
   const [predictionResult, setPredictionResult] = useState<PredictionResult | null>(null);
   const [showHeatmap, setShowHeatmap] = useState(true);
@@ -63,7 +67,6 @@ export const Prediction: React.FC<PredictionProps> = ({ onPredictionComplete, on
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       const file = e.dataTransfer.files[0];
       setMriFile(file);
-      setSelectedSampleType(undefined);
       setIsImageLoading(true);
       const reader = new FileReader();
       reader.onloadend = () => {
@@ -78,7 +81,6 @@ export const Prediction: React.FC<PredictionProps> = ({ onPredictionComplete, on
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
       setMriFile(file);
-      setSelectedSampleType(undefined);
       setIsImageLoading(true);
       const reader = new FileReader();
       reader.onloadend = () => {
@@ -90,11 +92,13 @@ export const Prediction: React.FC<PredictionProps> = ({ onPredictionComplete, on
   };
 
   const handleAnalyze = async () => {
+    if (requestInFlight.current) return;
     if (!mriFile) {
       alert("Please upload an MRI scan before analyzing.");
       return;
     }
 
+    requestInFlight.current = true;
     setLoading(true);
     setPredictionResult(null);
     setProcessingStage('1/3: Normalizing 224x224 MRI Tensor Matrix...');
@@ -108,19 +112,19 @@ export const Prediction: React.FC<PredictionProps> = ({ onPredictionComplete, on
     }, 800);
 
     try {
-      const result = await predictionService.predictTumor(
-        patient,
-        mriFile,
-        selectedSampleType
-      );
-
-      setPredictionResult(result);
+      const outcome = await predictionService.predictTumor(patient, mriFile);
+      if (outcome.status === 'authentication-required') {
+        onAuthenticationRequired?.();
+        return;
+      }
+      setPredictionResult(outcome.prediction);
     } catch (err) {
       console.error('Prediction error:', err);
       alert(err instanceof Error ? err.message : 'The MRI scan could not be analyzed.');
     } finally {
       clearTimeout(stageTimer1);
       clearTimeout(stageTimer2);
+      requestInFlight.current = false;
       setLoading(false);
     }
   };
@@ -128,7 +132,6 @@ export const Prediction: React.FC<PredictionProps> = ({ onPredictionComplete, on
   const handleReset = () => {
     setMriFile(null);
     setMriPreview("");
-    setSelectedSampleType(undefined);
     setPredictionResult(null);
   };
 

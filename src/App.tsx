@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { ThemeProvider } from './components/themeContext';
 import { AuthProvider, useAuth } from './authContext';
 import { Navbar } from './components/Navbar';
@@ -17,47 +17,15 @@ import { ApiError } from './services/api';
 function AppContent() {
   const [currentPage, setCurrentPage] = useState<string>('home');
   const [selectedPrediction, setSelectedPrediction] = useState<PredictionResult | null>(null);
-  const [pendingPrediction, setPendingPrediction] = useState<PredictionResult | null>(null);
+  const [pendingAuthentication, setPendingAuthentication] = useState(false);
   const [reportAccessError, setReportAccessError] = useState('');
   const [authReturnPage, setAuthReturnPage] = useState('home');
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('login');
-  const processedPrediction = useRef<PredictionResult | null>(null);
   const { isAuthenticated, ready } = useAuth();
 
   useEffect(() => {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   }, [currentPage]);
-
-  useEffect(() => {
-    if (!ready || !pendingPrediction) return;
-    if (!isAuthenticated) {
-      setCurrentPage('auth');
-      return;
-    }
-    if (processedPrediction.current === pendingPrediction) return;
-
-    processedPrediction.current = pendingPrediction;
-    historyService.addPrediction(pendingPrediction)
-      .then((savedReport) => {
-        setSelectedPrediction(savedReport);
-        setPendingPrediction(null);
-        processedPrediction.current = null;
-        setReportAccessError('');
-        setCurrentPage('reports');
-      })
-      .catch((error: unknown) => {
-        processedPrediction.current = null;
-        if (error instanceof ApiError && error.status === 401) {
-          setAuthReturnPage('prediction');
-          setAuthMode('login');
-          setCurrentPage('auth');
-          return;
-        }
-        setPendingPrediction(null);
-        setReportAccessError(error instanceof Error ? error.message : 'The report could not be saved.');
-        setCurrentPage('reports');
-      });
-  }, [isAuthenticated, pendingPrediction, ready]);
 
   useEffect(() => {
     if (ready && !isAuthenticated) {
@@ -77,14 +45,12 @@ function AppContent() {
     setCurrentPage(page);
   };
 
-  const handleViewReport = (prediction: PredictionResult) => {
+  const handleAuthenticationRequired = () => {
     setReportAccessError('');
-    setPendingPrediction(prediction);
-    if (ready && !isAuthenticated) {
-      setAuthReturnPage('prediction');
-      setAuthMode('login');
-      setCurrentPage('auth');
-    }
+    setPendingAuthentication(true);
+    setAuthReturnPage('prediction');
+    setAuthMode('login');
+    setCurrentPage('auth');
   };
 
   const handleViewSavedReport = async (prediction: PredictionResult) => {
@@ -106,15 +72,47 @@ function AppContent() {
     }
   };
 
-  const handleAuthSuccess = () => {
-    if (!pendingPrediction) {
-      setCurrentPage(authReturnPage === 'auth' ? 'home' : authReturnPage);
+  const handleViewReport = (prediction: PredictionResult) => {
+    if (!isAuthenticated || !prediction.reportSaved) {
+      setPendingAuthentication(true);
+      setAuthReturnPage('prediction');
+      setAuthMode('login');
+      setCurrentPage('auth');
+      return;
     }
+    void handleViewSavedReport(prediction);
+  };
+
+  const handleAuthSuccess = async (pendingReportIds: string[] = []) => {
+    if (pendingReportIds.length > 0) {
+      try {
+        const report = await historyService.getReport(pendingReportIds[0]);
+        setSelectedPrediction(report);
+        setPendingAuthentication(false);
+        setReportAccessError('');
+        setCurrentPage('reports');
+      } catch (error) {
+        setReportAccessError(error instanceof Error ? error.message : 'The pending report could not be loaded.');
+        setPendingAuthentication(false);
+        setCurrentPage('reports');
+      }
+      return;
+    }
+
+    setPendingAuthentication(false);
+    if (pendingAuthentication) {
+      setReportAccessError(
+        'The temporary prediction session expired. Please submit the prediction again to view its results.'
+      );
+      setCurrentPage('prediction');
+      return;
+    }
+    setCurrentPage(authReturnPage === 'auth' ? 'home' : authReturnPage);
   };
 
   const handleLogout = () => {
     setSelectedPrediction(null);
-    setPendingPrediction(null);
+    setPendingAuthentication(false);
     setCurrentPage('home');
   };
 
@@ -142,7 +140,10 @@ function AppContent() {
         )}
 
         {currentPage === 'prediction' && (
-          <Prediction onViewReport={handleViewReport} />
+          <Prediction
+            onViewReport={handleViewReport}
+            onAuthenticationRequired={handleAuthenticationRequired}
+          />
         )}
 
         {currentPage === 'reports' && selectedPrediction && (
@@ -186,8 +187,8 @@ function AppContent() {
             key={authMode}
             onSuccess={handleAuthSuccess}
             initialMode={authMode}
-            authRequiredNotice={pendingPrediction
-              ? 'Sign in or create an account to securely save and view your personal prediction report. Your completed prediction is waiting here; you will not need to repeat it.'
+            authRequiredNotice={pendingAuthentication
+              ? 'Your prediction has been generated successfully. Please log in or create an account to securely view your prediction results and detailed report.'
               : undefined}
           />
         )}

@@ -114,18 +114,20 @@ python app.py
 The backend will run at:
 
 ```text
-http://localhost:5000
+http://localhost:5001
 ```
 
-When `python` points to an older version on Windows, the app automatically restarts itself with Python 3.12. You can use `python app.py` every time. Stop any already-running backend with `Ctrl+C` before restarting; only one backend can use port 5000. From the repository root, `npm run dev:backend` uses the same automatic selection.
+When `python` points to an older version on Windows, the app automatically restarts itself with Python 3.12. You can use `python app.py` every time. Stop any already-running backend with `Ctrl+C` before restarting; only one backend can use port 5001. From the repository root, `npm run dev:backend` uses the same automatic selection.
 
 ## Authentication and reports
 
-Public pages and MRI predictions are available without signing in. Users must sign in to save or open a full report. Signup requires a unique email and a 12-character password containing uppercase and lowercase letters, a number, and a symbol. Passwords are stored as Werkzeug scrypt hashes.
+Public pages and MRI predictions are available without signing in. Users must sign in to save or open a full report. Signup requires a unique email and a password between 6 and 128 characters. Passwords are stored as Werkzeug scrypt hashes.
 
 The backend creates `backend/cortex_vision.sqlite3` on first run, with `users`, `auth_sessions`, and `reports` tables. Set `CORTEX_DATABASE_PATH` to use a different persistent SQLite file. Opaque random session tokens are stored hashed in the database and sent only in an HttpOnly cookie; sessions expire after 12 hours. Authenticated write requests require the CSRF token returned by the authentication API.
 
-Configure `CORTEX_ALLOWED_ORIGINS` as a comma-separated list of trusted frontend origins. For HTTPS deployments, set `CORTEX_COOKIE_SECURE=true`; when the frontend and API are on different sites, use `CORTEX_COOKIE_SAMESITE=None` together with secure cookies. The defaults are for local development.
+Configure `CORTEX_ALLOWED_ORIGINS` as a comma-separated list of trusted frontend origins. Local development defaults allow Vite on ports 3000 and 3001.
+
+Set `VITE_API_URL=http://localhost:5001` for local frontend development. For Netlify, set `VITE_API_URL` in the site's build environment to the deployed backend's HTTPS base URL, then trigger a new deploy. On the backend, set `CORTEX_ALLOWED_ORIGINS` to the exact Netlify site origin (and custom domain, if used), `CORTEX_COOKIE_SECURE=true`, and `CORTEX_COOKIE_SAMESITE=None` when the frontend and backend are on different sites. Credentialed CORS must use explicit origins, not `*`. Production builds without a configured HTTPS API URL will show a configuration error instead of silently trying to call localhost.
 
 Authentication and report endpoints:
 
