@@ -264,7 +264,13 @@ export const Report: React.FC<ReportProps> = ({ prediction, onNewPrediction, onB
               whileHover={{ scale: 1.03 }}
               className="relative w-56 h-56 rounded-2xl overflow-hidden border-2 border-cyan-500/50 bg-black shadow-[0_0_30px_rgba(6,182,212,0.3)] hover:shadow-[0_0_40px_rgba(6,182,212,0.5)] transition-all duration-300"
             >
-              <img src={activePrediction?.mriImageUrl} alt="MRI Brain Scan" className="w-full h-full object-cover" />
+              {activePrediction?.mriImageUrl ? (
+                <img src={activePrediction.mriImageUrl} alt="MRI Brain Scan" className="w-full h-full object-cover" />
+              ) : (
+                <div className="flex h-full w-full items-center justify-center px-4 text-center text-xs font-mono text-slate-400">
+                  MRI scan image unavailable
+                </div>
+              )}
               <div className="absolute bottom-2 left-2 right-2 px-2 py-1 rounded bg-black/80 backdrop-blur-md text-[10px] font-mono text-cyan-300 text-center border border-cyan-500/30">
                 T1-Weighted MRI Scan • Grad-CAM Active
               </div>
@@ -397,11 +403,17 @@ export const Report: React.FC<ReportProps> = ({ prediction, onNewPrediction, onB
                   MRI Scan Image
                 </div>
                 <div className="flex justify-center">
-                  <img
-                    src={activePrediction?.mriImageUrl}
-                    alt="MRI scan"
-                    style={{ width: '100px', height: '100px', objectFit: 'contain', borderRadius: '6px', border: '1px solid #cbd5e1', padding: '2px' }}
-                  />
+                  {activePrediction?.mriImageUrl ? (
+                    <img
+                      src={activePrediction.mriImageUrl}
+                      alt="MRI scan"
+                      style={{ width: '100px', height: '100px', objectFit: 'contain', borderRadius: '6px', border: '1px solid #cbd5e1', padding: '2px' }}
+                    />
+                  ) : (
+                    <div style={{ width: '100px', height: '100px', display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', borderRadius: '6px', border: '1px solid #cbd5e1', color: '#64748b', fontSize: '7px' }}>
+                      MRI scan unavailable
+                    </div>
+                  )}
                 </div>
                 <div className="mt-1 text-center text-[7px] font-semibold text-slate-600">T1-Weighted MRI Scan</div>
               </div>

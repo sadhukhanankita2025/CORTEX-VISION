@@ -270,7 +270,7 @@ The application-managed tables store:
 | --- | --- |
 | `users` | User ID, name, unique email, role, hospital name, account creation time, and a Werkzeug scrypt password hash. Plain-text passwords are never stored. |
 | `auth_sessions` | User association, session-token hash, CSRF token, and session expiry. The raw session token is held in an HttpOnly browser cookie, not in this table. |
-| `reports` | Saved prediction ID, owning user ID, disease/module, result, confidence, creation time, and report metadata in `payload_json` (JSONB). MRI and heatmap image files are not stored here. |
+| `reports` | Saved prediction ID, owning user ID, disease/module, result, confidence, creation time, report metadata, and browser-renderable MRI/heatmap data URLs in `payload_json` (JSONB). |
 | `pending_predictions` | Temporary guest prediction result and metadata, associated with a hashed guest-session cookie and expiry. A guest report is moved to `reports` when the guest signs up or signs in. |
 
 The backend currently uses these four tables. Other tables that may already exist in your database, such as `audit_logs`, are not created or populated by this backend. The indexes support case-insensitive email uniqueness, session expiry cleanup, and user-specific report history.

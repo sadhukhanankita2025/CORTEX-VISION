@@ -63,7 +63,9 @@ export const predictionService = {
       throw new Error('Prediction backend returned an invalid authenticated result.');
     }
 
-    const imageUrl = URL.createObjectURL(mriImageFile);
+    const imageUrl = typeof report.mriImageUrl === 'string' && report.mriImageUrl
+      ? report.mriImageUrl
+      : URL.createObjectURL(mriImageFile);
     const recommendations = Array.isArray(report.recommendations)
       ? report.recommendations.filter((item): item is string => typeof item === 'string')
       : ['Follow up with a qualified medical professional.'];

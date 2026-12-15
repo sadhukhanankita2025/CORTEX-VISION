@@ -19,10 +19,12 @@ export const historyService = {
   },
 
   async addPrediction(prediction: PredictionResult): Promise<PredictionResult> {
-    const { mriImageUrl: _mriImageUrl, heatmapImageUrl: _heatmapImageUrl, ...reportData } = prediction;
     const response = await apiRequest<ReportResponse>('/api/reports', {
       method: 'POST',
-      body: JSON.stringify({ ...reportData, disease: prediction.disease || 'brain_tumor' }),
+      body: JSON.stringify({
+        ...prediction,
+        disease: prediction.disease || 'brain_tumor',
+      }),
     });
     return {
       ...prediction,

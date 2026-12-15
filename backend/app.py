@@ -323,13 +323,22 @@ def report_payload(report_row):
     return payload
 
 
+def pil_image_data_url(image, max_dimension=1024):
+    resized = image.convert('RGB').copy()
+    if max(resized.size) > max_dimension:
+        resized.thumbnail((max_dimension, max_dimension), Image.Resampling.LANCZOS)
+    buffer = io.BytesIO()
+    resized.save(buffer, format='JPEG', quality=88, optimize=True)
+    return f'data:image/jpeg;base64,{base64.b64encode(buffer.getvalue()).decode("ascii")}'
+
+
 def store_report_record(user_id, disease, result, confidence, payload, created_at=None):
     report_id = str(uuid.uuid4())
     report_created_at = as_utc_datetime(created_at or datetime.now(timezone.utc))
     stored_payload = {
         key: value
         for key, value in payload.items()
-        if key not in ('mriImageUrl', 'heatmapImageUrl', 'heatmap_url')
+        if key not in ('heatmap_url',)
     }
     stored_payload.update({
         'disease': disease,
@@ -433,7 +442,7 @@ def claim_pending_predictions(user_id):
                     Jsonb({
                         key: value
                         for key, value in payload.items()
-                        if key not in ('mriImageUrl', 'heatmapImageUrl', 'heatmap_url')
+                        if key not in ('heatmap_url',)
                     }),
                     item['created_at'],
                 )
@@ -819,6 +828,14 @@ def save_report():
             if not isinstance(value, str):
                 return jsonify({'error': f'{field} must be text.'}), 400
             payload[field] = value[:10000]
+    for field in ('mriImageUrl', 'heatmapImageUrl'):
+        value = data.get(field)
+        if value is not None:
+            if not isinstance(value, str) or len(value) > 6 * 1024 * 1024:
+                return jsonify({'error': f'{field} must be a valid image data URL.'}), 400
+            if value and not re.match(r'^data:image/(?:jpeg|png|jpg);base64,[A-Za-z0-9+/=\r\n]+$', value):
+                return jsonify({'error': f'{field} must be a JPEG or PNG image data URL.'}), 400
+            payload[field] = value
     age = data.get('age')
     if age is not None:
         if not isinstance(age, (int, float, str)) or isinstance(age, bool):
@@ -972,6 +989,8 @@ def predict():
             "confidence": confidence,
             'inferenceTime': f"{max(inference_time, 0.25)} sec",
             'modelUsed': f"Hybrid ResNet50 + EfficientNetB0 ({MODEL_NAME})",
+            'mriImageUrl': pil_image_data_url(pil_image),
+            'heatmapImageUrl': f'data:image/png;base64,{heatmap_base64}' if heatmap_base64 else '',
             'heatmap_url': heatmap_base64,
             'aiSummary': insights['summary'],
             'recommendations': insights['recommendations'],

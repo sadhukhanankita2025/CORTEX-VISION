@@ -56,7 +56,11 @@ function AppContent() {
   const handleViewSavedReport = async (prediction: PredictionResult) => {
     try {
       const report = await historyService.getReport(prediction.id);
-      setSelectedPrediction(report);
+      setSelectedPrediction({
+        ...report,
+        mriImageUrl: report.mriImageUrl || prediction.mriImageUrl,
+        heatmapImageUrl: report.heatmapImageUrl || prediction.heatmapImageUrl,
+      });
       setReportAccessError('');
       setCurrentPage('reports');
     } catch (error) {
