@@ -39,6 +39,13 @@ export const historyService = {
     return { ...response.report, mriImageUrl: response.report.mriImageUrl || '' };
   },
 
+  async recordReportDownload(id: string): Promise<void> {
+    await apiRequest<{ message: string }>(
+      `/api/reports/${encodeURIComponent(id)}/download`,
+      { method: 'POST' }
+    );
+  },
+
   async getPatientRecord(patientId: string): Promise<PredictionResult | undefined> {
     const reports = await this.getHistory();
     return reports.find((item) => item.patientId === patientId || item.id === patientId);

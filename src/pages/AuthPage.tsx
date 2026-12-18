@@ -8,21 +8,28 @@ import {
   Loader2
 } from 'lucide-react';
 import { useAuth } from '../authContext';
+import { User } from '../types';
 import cortexLogo from '../assets/cortex-logo-clean.png';
 
 interface AuthPageProps {
-  onSuccess?: (pendingReportIds?: string[]) => void;
+  onSuccess?: (pendingReportIds?: string[], role?: User['role']) => void;
+  onAdminPanel?: () => void;
+  adminAccessRequired?: boolean;
   authRequiredNotice?: string;
   initialMode?: 'login' | 'signup';
 }
 
 export const AuthPage: React.FC<AuthPageProps> = ({ 
   onSuccess, 
+  onAdminPanel,
+  adminAccessRequired = false,
   authRequiredNotice,
   initialMode = 'login',
 }) => {
   const [isLogin, setIsLogin] = useState(initialMode === 'login');
+  const [loginMode, setLoginMode] = useState<'user' | 'admin'>(adminAccessRequired ? 'admin' : 'user');
   const [email, setEmail] = useState('');
+  const [adminName, setAdminName] = useState('');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [name, setName] = useState('');
@@ -36,8 +43,10 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setError('');
     setNotice('');
 
-    if (!email || !password) {
-      setError('Please fill in all required fields.');
+    if (!password || (isLogin && loginMode === 'admin' ? !adminName.trim() : !email)) {
+      setError(loginMode === 'admin'
+        ? 'Enter your administrator name and password.'
+        : 'Please fill in all required fields.');
       return;
     }
 
@@ -59,12 +68,16 @@ export const AuthPage: React.FC<AuthPageProps> = ({
     setSubmitting(true);
     try {
       if (isLogin) {
-        const pendingReportIds = await login({ email, password });
-        onSuccess?.(pendingReportIds);
+        const result = loginMode === 'admin'
+          ? await login({ loginMode: 'admin', adminName: adminName.trim(), password })
+          : await login({ loginMode: 'user', email, password });
+        if (!result.user) throw new Error('The authentication service did not return an account.');
+        onSuccess?.(result.pendingReportIds, result.user.role);
       } else {
-        const pendingReportIds = await signup({ name: name.trim(), email, password, confirmPassword });
-        if (pendingReportIds.length > 0) {
-          onSuccess?.(pendingReportIds);
+        const result = await signup({ name: name.trim(), email, password, confirmPassword });
+        if (result.pendingReportIds.length > 0) {
+          if (!result.user) throw new Error('The authentication service did not return an account.');
+          onSuccess?.(result.pendingReportIds, result.user.role);
         } else {
           setIsLogin(true);
           setPassword('');
@@ -121,6 +134,31 @@ export const AuthPage: React.FC<AuthPageProps> = ({
           )}
 
           <form onSubmit={handleSubmit} className="space-y-4">
+            {isLogin && !adminAccessRequired && (
+              <div className="grid grid-cols-2 rounded-xl bg-slate-100 p-1 dark:bg-slate-950">
+                {(['user', 'admin'] as const).map((mode) => (
+                  <button
+                    key={mode}
+                    type="button"
+                    onClick={() => {
+                      setLoginMode(mode);
+                      setError('');
+                      setNotice('');
+                      setPassword('');
+                    }}
+                    aria-pressed={loginMode === mode}
+                    className={`rounded-lg px-3 py-2 text-xs font-semibold transition-colors ${
+                      loginMode === mode
+                        ? 'bg-white text-cyan-700 shadow-sm dark:bg-slate-800 dark:text-cyan-300'
+                        : 'text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200'
+                    }`}
+                  >
+                    {mode === 'admin' ? 'Admin Login' : 'User Login'}
+                  </button>
+                ))}
+              </div>
+            )}
+
             {!isLogin && (
               <div>
                 <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 uppercase tracking-wider font-mono">
@@ -145,18 +183,24 @@ export const AuthPage: React.FC<AuthPageProps> = ({
 
             <div>
               <label className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1 uppercase tracking-wider font-mono">
-                Email Address
+                {isLogin && loginMode === 'admin' ? 'Administrator Name' : 'Email Address'}
               </label>
               <div className="relative">
                 <span className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none text-slate-400">
-                  <Mail className="w-4 h-4" />
+                  {isLogin && loginMode === 'admin'
+                    ? <UserIcon className="w-4 h-4" />
+                    : <Mail className="w-4 h-4" />}
                 </span>
                 <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  placeholder="name@hospital.org"
-                  autoComplete="email"
+                  type={isLogin && loginMode === 'admin' ? 'text' : 'email'}
+                  value={isLogin && loginMode === 'admin' ? adminName : email}
+                  onChange={(e) => (
+                    isLogin && loginMode === 'admin'
+                      ? setAdminName(e.target.value)
+                      : setEmail(e.target.value)
+                  )}
+                  placeholder={isLogin && loginMode === 'admin' ? 'Administrator name' : 'name@hospital.org'}
+                  autoComplete={isLogin && loginMode === 'admin' ? 'username' : 'email'}
                   required
                   className="w-full pl-9 pr-4 py-2.5 rounded-xl bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs sm:text-sm text-slate-900 dark:text-white focus:outline-none focus:border-cyan-500 transition-colors"
                 />
@@ -215,19 +259,32 @@ export const AuthPage: React.FC<AuthPageProps> = ({
             </button>
           </form>
 
-          <div className="mt-6 text-center">
+          {!adminAccessRequired && loginMode === 'user' && (
+            <div className="mt-6 text-center">
+              <button
+                type="button"
+                onClick={() => {
+                  setIsLogin(!isLogin);
+                  setError('');
+                  setNotice('');
+                }}
+                className="text-xs text-cyan-600 dark:text-cyan-400 hover:underline font-medium cursor-pointer"
+              >
+                {isLogin ? "Don't have an account? Sign up" : 'Already have an account? Sign in'}
+              </button>
+            </div>
+          )}
+
+          {isLogin && (
             <button
               type="button"
-              onClick={() => {
-                setIsLogin(!isLogin);
-                setError('');
-                setNotice('');
-              }}
-              className="text-xs text-cyan-600 dark:text-cyan-400 hover:underline font-medium cursor-pointer"
+              onClick={onAdminPanel}
+              className="mt-4 flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 px-4 py-2.5 text-xs font-semibold text-slate-600 transition-colors hover:border-cyan-500 hover:text-cyan-700 dark:border-slate-700 dark:text-slate-300 dark:hover:text-cyan-300"
             >
-              {isLogin ? "Don't have an account? Sign up" : 'Already have an account? Sign in'}
+              <ShieldCheck className="h-4 w-4" />
+              <span>Admin Panel</span>
             </button>
-          </div>
+          )}
         </div>
       </div>
     </div>

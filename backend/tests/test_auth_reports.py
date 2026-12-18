@@ -216,6 +216,34 @@ class AuthenticationAndReportTests(unittest.TestCase):
         self.assertEqual(response.get_json()['report']['predictionClass'], 'Meningioma')
         self.assertEqual(len(self.client.get('/api/reports').get_json()['reports']), 1)
 
+    def test_user_report_download_is_recorded_in_activity(self):
+        self.create_account(self.client, 'download@example.com')
+        csrf = self.sign_in(self.client, 'download@example.com')
+        created = self.client.post(
+            '/api/reports',
+            json={'disease': 'brain_tumor', 'result': 'Glioma', 'confidence': 93.5},
+            headers={'X-CSRF-Token': csrf},
+        )
+        self.assertEqual(created.status_code, 201)
+        report_id = created.get_json()['report']['id']
+
+        downloaded = self.client.post(
+            f'/api/reports/{report_id}/download',
+            headers={'X-CSRF-Token': csrf},
+        )
+        self.assertEqual(downloaded.status_code, 200)
+
+        with backend_app.app.app_context():
+            with backend_app.db_connection() as connection:
+                event = connection.execute(
+                    'SELECT a.action, u.email FROM admin_audit_logs a '
+                    'JOIN users u ON u.id = a.actor_id '
+                    'WHERE a.resource_id = %s AND a.action = %s',
+                    (report_id, 'report.download')
+                ).fetchone()
+        self.assertEqual(event['action'], 'report.download')
+        self.assertEqual(event['email'], 'download@example.com')
+
     def test_reports_are_private_csrf_protected_and_logout_invalidates_session(self):
         self.assertEqual(self.client.get('/api/reports').status_code, 401)
         self.create_account(self.client, 'one@example.com')

@@ -58,7 +58,7 @@ export interface User {
   id: string;
   name: string;
   email: string;
-  role: 'Doctor' | 'Researcher' | 'Student' | 'Admin';
+  role: 'User' | 'Doctor' | 'Researcher' | 'Student' | 'Admin';
   hospitalName: string;
   avatarUrl?: string;
 }

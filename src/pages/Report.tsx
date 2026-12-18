@@ -12,9 +12,10 @@ interface ReportProps {
   prediction?: PredictionResult | null;
   onNewPrediction?: () => void;
   onBackToHistory?: () => void;
+  adminMode?: boolean;
 }
 
-export const Report: React.FC<ReportProps> = ({ prediction, onNewPrediction, onBackToHistory }) => {
+export const Report: React.FC<ReportProps> = ({ prediction, onNewPrediction, onBackToHistory, adminMode = false }) => {
   const [copied, setCopied] = useState(false);
   const [printing, setPrinting] = useState(false);
   const [reportError, setReportError] = useState('');
@@ -51,7 +52,7 @@ export const Report: React.FC<ReportProps> = ({ prediction, onNewPrediction, onB
     setPrinting(true);
     setReportError('');
     try {
-      await reportService.generatePdfReport(activePrediction);
+      await reportService.generatePdfReport(activePrediction, adminMode);
     } catch (error) {
       setReportError(error instanceof Error ? error.message : 'The report could not be verified.');
     } finally {
@@ -147,7 +148,7 @@ export const Report: React.FC<ReportProps> = ({ prediction, onNewPrediction, onB
           className="flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-300 text-xs font-semibold transition-colors cursor-pointer"
         >
           <ArrowLeft className="w-4 h-4" />
-          <span>Back to Records</span>
+          <span>{adminMode ? 'Back to Dashboard' : 'Back to Records'}</span>
         </button>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -169,21 +170,25 @@ export const Report: React.FC<ReportProps> = ({ prediction, onNewPrediction, onB
             <span>Print Report</span>
           </button>
 
-          <button
-            onClick={handleShare}
-            className="flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
-          >
-            <Share2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
-            <span>{copied ? 'Link Copied' : 'Share'}</span>
-          </button>
+          {!adminMode && (
+            <button
+              onClick={handleShare}
+              className="flex items-center space-x-2 px-3.5 py-2 rounded-xl bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-200 text-xs font-semibold transition-colors cursor-pointer"
+            >
+              <Share2 className="w-4 h-4 text-indigo-600 dark:text-indigo-400" />
+              <span>{copied ? 'Link Copied' : 'Share'}</span>
+            </button>
+          )}
 
-          <button
-            onClick={onNewPrediction}
-            className="flex items-center space-x-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-colors cursor-pointer"
-          >
-            <PlusCircle className="w-4 h-4" />
-            <span>New Prediction</span>
-          </button>
+          {!adminMode && (
+            <button
+              onClick={onNewPrediction}
+              className="flex items-center space-x-2 px-4 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-500 text-white text-xs font-bold transition-colors cursor-pointer"
+            >
+              <PlusCircle className="w-4 h-4" />
+              <span>New Prediction</span>
+            </button>
+          )}
         </div>
       </div>
 
